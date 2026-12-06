@@ -21,6 +21,8 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT_ID = "1Tv7227C3cHea3Wdk3QYO5z69QcwQ-8iU"
+# The whole archive folder, shown as a plain link at the top of the page.
+ARCHIVE_URL = "https://drive.google.com/drive/folders/18sRVeJJfPewsvZ52ZANHBDlxp4SMZG5M"
 API = "https://www.googleapis.com/drive/v3/files"
 LOGO = os.path.join(HERE, "assets", "logo.jpg")
 INDEX_OUT = os.path.join(HERE, "index.html")
@@ -308,6 +310,8 @@ body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--f
 .logo { display: block; width: min(100%, 220px); height: auto; }
 h1 { margin: 14px 0 0; font-size: 2rem; line-height: 1.05; font-weight: 700; letter-spacing: .02em; text-transform: uppercase; overflow-wrap: anywhere; }
 .updated { margin: 8px 0 0; color: var(--muted); font-size: .9rem; }
+.archive { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; margin: 14px 0 0; padding: 10px 16px; max-width: 100%; background: var(--accent); color: var(--on-accent); border: 1px solid var(--accent); border-radius: 8px; font-weight: 700; letter-spacing: .03em; text-decoration: none; }
+.archive:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .filters { padding: 12px 16px 14px; background: var(--surface); border-bottom: 1px solid var(--line); }
 .filter-label { margin: 0 0 6px; color: var(--muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
@@ -466,6 +470,7 @@ def render_page(model, generated_text, logo_b64):
   {logo}
   <h1>CAIRO GATE DASHBOARD</h1>
   <p class="updated">Last updated: {esc(generated_text)}</p>
+  <a class="archive" href="{esc(ARCHIVE_URL)}" target="_blank" rel="noopener">Full archive</a>
 </header>
 <section class="filters" aria-label="Filters">
   <p class="filter-label">Type</p>
@@ -515,6 +520,7 @@ def main():
 
     data = {
         "title": "CAIRO GATE DASHBOARD",
+        "archive_url": ARCHIVE_URL,
         "generated_at": now.isoformat().replace("+00:00", "Z"),
         **model,
     }
