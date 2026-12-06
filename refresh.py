@@ -6,7 +6,7 @@ Or, with no Drive calls, from a saved archive list (same format as scan() return
            python3 -I refresh.py --saved-scan PATH
 
 Scans the whole archive folder tree (read only, parallel list calls), leaves out
-spreadsheet files and trashed items, and writes index.html (the page shell) and
+spreadsheet files, files with "index" in the name (HIDDEN_NAME_PATTERNS) and trashed items, and writes index.html (the page shell) and
 data.json (one row per file, or per reply and title pair) next to this file. The page
 loads data.json and shows the rows in one table, in batches. If the scan fails, the
 existing files are kept as they are.
@@ -40,6 +40,14 @@ DATA_OUT = os.path.join(HERE, "data.json")
 SHEET_TITLES = os.path.join(HERE, "sheet_titles.json")
 TITLE_TYPES = {"DOC", "MAR", "SHD", "RFA", "ASB", "MIR", "WIR", "RFI", "CPR", "SNA", "RFC"}
 SHEET_REF = re.compile(r"CG-PK31A-INN-[A-Z0-9-]*?\d{5}-\d{2}(?!\d)")
+
+# Files left off the board when their name matches one of these patterns (case-insensitive,
+# searched anywhere in the name). Folders are never left out by this list. To hide another
+# kind of file later, add a pattern here.
+HIDDEN_NAME_PATTERNS = [
+    r"index",  # _index.html, _ARCHIVE_INDEX.html, INDEX.doc, division index.doc, ...
+]
+HIDDEN_NAME_RE = re.compile("|".join(f"(?:{p})" for p in HIDDEN_NAME_PATTERNS), re.IGNORECASE)
 
 FOLDER_MIME = "application/vnd.google-apps.folder"
 SHORTCUT_MIME = "application/vnd.google-apps.shortcut"
@@ -358,7 +366,9 @@ def build_model(files, folder_paths, sheet_titles):
     """
     exact, by_number, sheet_summary = sheet_titles
     excluded = sum(1 for f in files if f["spreadsheet"])
-    kept = [f for f in files if not f["spreadsheet"]]
+    not_sheets = [f for f in files if not f["spreadsheet"]]
+    hidden = sum(1 for f in not_sheets if HIDDEN_NAME_RE.search(f["name"]))
+    kept = [f for f in not_sheets if not HIDDEN_NAME_RE.search(f["name"])]
 
     # group files by folder and base name, then apply the UNII pair rule
     groups = {}
@@ -438,6 +448,7 @@ def build_model(files, folder_paths, sheet_titles):
     totals = {
         "files": len(kept),
         "spreadsheets_excluded": excluded,
+        "hidden_by_name": hidden,
         "folders": len(folder_paths),
         "rows": len(rows),
         "reply_rows": sum(1 for r in rows if r["reply"]),
@@ -825,7 +836,8 @@ def main(argv=None):
     per_type = ", ".join(f'{t["code"]} {t["rows"]} rows' for t in model["types"] if t["rows"])
     print(f"Board built at {generated_text} from {source}: {tot['rows']} rows "
           f"({tot['reply_rows']} reply pairs), {tot['files']} files "
-          f"({tot['spreadsheets_excluded']} spreadsheet files left out), "
+          f"({tot['spreadsheets_excluded']} spreadsheet files left out, "
+          f"{tot['hidden_by_name']} files with index in the name hidden), "
           f"{tot['files_on_rows']} files on rows, {tot['folders']} folders. "
           f"Titled rows: {tot['titled_rows']} ({tot['titled_exact']} exact, "
           f"{tot['titled_by_revision']} ignoring revision), untitled: {tot['untitled_rows']}, "
