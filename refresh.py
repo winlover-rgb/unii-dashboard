@@ -1,33 +1,38 @@
 #!/usr/bin/env python3
-"""Refresh the CAIRO GATE dashboard from the Drive folder tree.
+"""Refresh the CAIRO GATE dashboard from the full archive folder on Drive.
 
 Run with:  python3 -I refresh.py
 
-Scans the whole Drive tree under the root folder (read only), leaves out
-spreadsheet files, and writes index.html and data.json next to this file.
-If the scan fails, the existing files are kept as they are.
+Scans the whole archive folder tree (read only, parallel list calls), leaves out
+spreadsheet files and trashed items, and writes index.html (the page shell) and
+data.json (the cards) next to this file. The page loads data.json and shows the
+cards in batches. If the scan fails, the existing files are kept as they are.
 """
 import base64
+import collections
+import concurrent.futures
 import datetime
 import html
 import json
 import os
-import collections
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT_ID = "1Tv7227C3cHea3Wdk3QYO5z69QcwQ-8iU"
-# The whole archive folder, shown as a plain link at the top of the page.
-ARCHIVE_URL = "https://drive.google.com/drive/folders/18sRVeJJfPewsvZ52ZANHBDlxp4SMZG5M"
+# The full archive folder (read only).
+ROOT_ID = "18sRVeJJfPewsvZ52ZANHBDlxp4SMZG5M"
+ARCHIVE_URL = "https://drive.google.com/drive/folders/" + ROOT_ID
+FILE_URL = "https://drive.google.com/file/d/"
 API = "https://www.googleapis.com/drive/v3/files"
+SCAN_WORKERS = 6
 LOGO = os.path.join(HERE, "assets", "logo.jpg")
 INDEX_OUT = os.path.join(HERE, "index.html")
 DATA_OUT = os.path.join(HERE, "data.json")
-# Titles from the document register sheet, made by sheet_titles.py (not in git).
+# Titles from the document register sheets, made by sheet_titles.py (not in git).
 SHEET_TITLES = os.path.join(HERE, "sheet_titles.json")
 TITLE_TYPES = {"DOC", "MAR", "SHD", "RFA", "ASB", "MIR", "WIR", "RFI", "CPR", "SNA", "RFC"}
 SHEET_REF = re.compile(r"CG-PK31A-INN-[A-Z0-9-]*?\d{5}-\d{2}(?!\d)")
@@ -44,25 +49,60 @@ SHEET_MIMES = {
     "text/csv",
 }
 SHEET_EXT = (".xls", ".xlsx", ".xlsm", ".xlsb", ".ods", ".csv")
-FIELDS = ("nextPageToken,files(id,name,mimeType,parents,createdTime,webViewLink,"
+FIELDS = ("nextPageToken,files(id,name,mimeType,parents,createdTime,"
           "shortcutDetails,trashed)")
 
-# Type buttons, in the order they show on the page. Any other type code found in
-# Drive goes under one "Other" button.
+# Type buttons, in the order they show on the page. A card's type is the type code in its
+# reference number when it has one, else the type of its top folder, else "Other".
 TYPE_ORDER = ["DOC", "MAR", "WIR", "MIR", "SHD", "RFI", "RFA", "ASB", "LTR", "TRN", "NCR", "JSI",
               "CPR", "SNA", "RFC"]
 OTHER = "Other"
+TYPE_BY_FOLDER = {
+    "Document Transmittals -DOC": "DOC",
+    "Material Approval -MAR": "MAR",
+    "Inspection Requests-WIR": "WIR",
+    "Material Inspection Requests-MIR": "MIR",
+    "Shop Drawings": "SHD",
+    "Request for Information- RFI": "RFI",
+    "Consultant RFI": "RFI",
+    "Request for Alternative RFA": "RFA",
+    "As Built": "ASB",
+    "Letters-PK31A": "LTR",
+    "JLL Transmittals": "TRN",
+    "Non Conformance Report NCR": "NCR",
+    "Job Site Instructions": "JSI",
+    "Change Requests": "CPR",
+    "START NEW ACTIVITY- SNA": "SNA",
+}
 TYPE_LABELS = {
     "DOC": "Documents",
+    "MAR": "Material approvals",
     "MIR": "Material inspection requests",
     "RFA": "Requests for approval",
     "RFI": "Requests for information",
     "SHD": "Shop drawings",
     "WIR": "Work inspection requests",
+    "ASB": "As built",
+    "LTR": "Letters",
+    "TRN": "Transmittals",
+    "NCR": "Non conformance reports",
+    "JSI": "Job site instructions",
+    "CPR": "Change requests",
+    "SNA": "Start new activity",
+    "RFC": "Requests for change",
+    OTHER: "Other",
 }
 # Discipline buttons, in the order they show on the page.
 DISC_ORDER = ["MEC", "ELEC", "SUR", "STR", "ARC"]
-DISC = {"STR": "Structural", "ARC": "Architectural", "ELEC": "Electrical", "MEC": "Mechanical"}
+DISC = {"STR": "Structural", "ARC": "Architectural", "ELEC": "Electrical", "MEC": "Mechanical",
+        "SUR": "Survey"}
+# Discipline codes as written in the reference numbers.
+DISC_BY_CODE = {"ARC": "ARC", "ELE": "ELEC", "ELEC": "ELEC", "MEC": "MEC", "ME": "MEC",
+                "SU": "SUR", "SUR": "SUR", "ST": "STR", "STR": "STR"}
+
+# Field order of one card in data.json "cards" (kept short to keep the file small).
+CARD_FIELDS = ["title", "code", "match", "name", "folder", "file_id", "label", "date", "disc",
+               "title_files", "others"]
 
 
 class ScanError(Exception):
@@ -86,7 +126,7 @@ def gapi(params):
                 return json.loads(body)
             except ValueError:
                 raise ScanError("Drive sent a reply that could not be read")
-        if code in ("429", "500", "502", "503", "504", "000"):
+        if code in ("401", "429", "500", "502", "503", "504", "000"):
             time.sleep(2 ** attempt)
             continue
         # Only the status code is reported, never the reply body.
@@ -125,32 +165,47 @@ def is_spreadsheet(item):
 
 
 def scan():
-    """Walk every folder under the root. Returns (files, folder_paths)."""
+    """Walk every folder under the archive folder, several folders at a time.
+
+    Returns (files, folder_paths). Any failed list call stops the whole scan.
+    """
     files, folder_paths = [], []
-    seen = set()
-    stack = [(ROOT_ID, ())]
-    while stack:
-        folder_id, path = stack.pop()
-        if folder_id in seen:
-            continue
-        seen.add(folder_id)
+    seen = {ROOT_ID}
+    lock = threading.Lock()
+
+    def work(folder_id, path):
+        children = []
         for it in list_children(folder_id):
             if it.get("trashed"):
                 continue
             if it.get("mimeType") == FOLDER_MIME:
                 child = path + (it["name"],)
-                folder_paths.append(child)
-                stack.append((it["id"], child))
+                with lock:
+                    if it["id"] in seen:
+                        continue
+                    seen.add(it["id"])
+                    folder_paths.append(child)
+                children.append((it["id"], child))
             else:
-                files.append({
+                rec = {
                     "id": it["id"],
                     "name": it["name"],
                     "mime": effective_mime(it),
                     "path": path,
                     "created": it.get("createdTime"),
-                    "link": it.get("webViewLink") or f"https://drive.google.com/file/d/{it['id']}/view",
                     "spreadsheet": is_spreadsheet(it),
-                })
+                }
+                with lock:
+                    files.append(rec)
+        return children
+
+    frontier = [(ROOT_ID, ())]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=SCAN_WORKERS) as ex:
+        while frontier:
+            nxt = []
+            for res in ex.map(lambda x: work(*x), frontier):
+                nxt.extend(res)
+            frontier = nxt
     return files, folder_paths
 
 
@@ -179,28 +234,13 @@ def fmt_date(iso):
     return f"{d.day} {d.strftime('%b %Y')}"
 
 
-def section_label(parts):
-    if not parts:
-        return "Top level"
-    return " / ".join(f"{DISC[p]} ({p})" if p in DISC else p for p in parts)
-
-
-def disc_of(key):
-    """Discipline code of a card: the discipline folder it sits in, else empty."""
-    return key[0] if key and key[0] in DISC_ORDER else ""
-
-
-def number_of(ref):
-    """The document number: the reference without its revision suffix."""
-    return ref.rsplit("-", 1)[0]
-
-
 def load_sheet_titles():
-    """(exact, by_number) from sheet_titles.json. Raises ScanError if missing or unreadable.
+    """(exact, by_number, summary) from sheet_titles.json. Raises ScanError if missing or unreadable.
 
     exact: {reference with revision: entry} for the wanted types.
     by_number: {document number: entry}, the row with the newest creation date among
     all revisions of that number.
+    summary: the sheet counts written by sheet_titles.py.
     """
     try:
         with open(SHEET_TITLES, encoding="utf-8") as fh:
@@ -218,7 +258,12 @@ def load_sheet_titles():
         best = by_number.get(num)
         if best is None or (e["created"], e["ref"]) > (best["created"], best["ref"]):
             by_number[num] = e
-    return exact, by_number
+    return exact, by_number, data.get("summary", {})
+
+
+def number_of(ref):
+    """The document number: the reference without its revision suffix."""
+    return ref.rsplit("-", 1)[0]
 
 
 def card_ref(name):
@@ -243,127 +288,176 @@ def find_title(ref, exact, by_number):
     return None, ""
 
 
+def type_of(ref, folder):
+    """Type code of a card: from its reference number, else its top folder, else Other."""
+    parts = ref.split("-") if ref else []
+    if len(parts) > 4 and parts[4] in TYPE_ORDER:
+        return parts[4]
+    if folder and folder[0] in TYPE_BY_FOLDER:
+        return TYPE_BY_FOLDER[folder[0]]
+    return OTHER
+
+
+def disc_of(ref, folder):
+    """Discipline code of a card: from its reference number, else from its folder names, else ''."""
+    parts = ref.split("-") if ref else []
+    for seg in (parts[5:6] + parts[3:4]):
+        if seg in DISC_BY_CODE:
+            return DISC_BY_CODE[seg]
+    for seg in folder:
+        if seg in DISC_ORDER:
+            return seg
+    return ""
+
+
+class FolderTable:
+    """Folder paths as [parent index, name] rows, parents always before children."""
+
+    def __init__(self):
+        self.index = {(): -1}
+        self.rows = []
+
+    def get(self, path):
+        if path in self.index:
+            return self.index[path]
+        parent = self.get(path[:-1])
+        self.rows.append([parent, path[-1]])
+        self.index[path] = len(self.rows) - 1
+        return self.index[path]
+
+
 def build_model(files, folder_paths, sheet_titles):
+    exact, by_number, sheet_summary = sheet_titles
     excluded = sum(1 for f in files if f["spreadsheet"])
     kept = [f for f in files if not f["spreadsheet"]]
 
-    def code_of(path):
-        # the top folder is the type code; files at the very top have none
-        return path[0] if path else "Other files"
-
-    def display_of(code):
-        return code if code in TYPE_ORDER else OTHER
-
-    sec_keys = {}  # type code -> set of section keys (tuples)
-    for p in folder_paths:
-        if not p:
-            continue
-        sec_keys.setdefault(p[0], set())
-        if len(p) == 2:
-            sec_keys[p[0]].add((p[1],))
-    for f in kept:
-        sec_keys.setdefault(code_of(f["path"]), set()).add(tuple(f["path"][1:2]))
-
-    # group files by type code, section and base name, then apply the UNII pair rule
+    # group files by folder and base name, then apply the UNII pair rule
     groups = {}
     for f in kept:
-        key = tuple(f["path"][1:2])
-        groups.setdefault((code_of(f["path"]), key, tuple(f["path"]), base_name(f["name"])), []).append(f)
+        groups.setdefault((tuple(f["path"]), base_name(f["name"])), []).append(f)
 
-    shown = {}  # (type code, section key) -> list of card dicts
-    for (code, key, _full, base), items in groups.items():
+    picked = []  # (item, title, label, title_files, others)
+    for (_path, base), items in groups.items():
         reply_files = [i for i in items if is_unii(i["name"])]
         if len(items) >= 2 and len(reply_files) == 1:
             # The UNII-prefixed file is the reply and holds the one link. The other
             # file(s) with the same base name are the title file(s): plain text only.
             reply = reply_files[0]
             title_items = [i for i in items if i is not reply]
-            cards = [(reply, base, "Reply", sorted(i["name"] for i in title_items), [])]
+            picked.append((reply, base, "Reply", sorted(i["name"] for i in title_items), []))
         elif len(items) >= 2:
             # same base name in the same folder (e.g. a PDF and a ZIP): one card.
             # Link the PDF if there is one, otherwise the first file; the rest are plain text.
             link_item = min(items, key=lambda i: (not i["name"].lower().endswith(".pdf"), i["name"]))
             others = sorted(i["name"] for i in items if i is not link_item)
-            cards = [(link_item, base, "Open file", [], others)]
+            picked.append((link_item, base, "Open file", [], others))
         else:
             # a file with no partner keeps its own card, with its own name as the title
             only = items[0]
-            cards = [(only, only["name"], "Open file", [], [])]
-        for item, title, label, title_files, others in cards:
-            # The date is the card file's own creation date: the UNII reply for a
-            # reply pair, the PDF for a PDF+ZIP card, or the file itself.
-            # A card whose reference is on the sheet shows the sheet's title, and the
-            # sheet's reference number is shown under it. The revision is ignored when
-            # the exact reference is not on the sheet.
-            hit, how = find_title(card_ref(item["name"]), *sheet_titles)
-            sheet_title = hit["title"] if hit else ""
-            shown.setdefault((code, key), []).append({
-                "name": item["name"],
-                "title": sheet_title or title,
-                "sheet_title": sheet_title,
-                "ref": hit["ref"] if hit else "",
-                "match": how,
-                "link_label": label,
-                "folder": "/".join(item["path"][2:]),
-                "link": item["link"],
-                "date": fmt_date(item["created"]),
-                "discipline": disc_of(key),
-                "title_files": title_files,
-                "others": others,
-            })
+            picked.append((only, only["name"], "Open file", [], []))
 
-    file_counts = collections.Counter((code_of(f["path"]), tuple(f["path"][1:2])) for f in kept)
-    other_codes = sorted(c for c in sec_keys if display_of(c) == OTHER)
-    display = list(TYPE_ORDER) + ([OTHER] if other_codes else [])
-
-    tabs = []
-    total_links = 0
-    for i, disp in enumerate(display):
-        codes = other_codes if disp == OTHER else [disp]
-        sections = []
-        tab_files = 0
-        for code in codes:
-            for key in sorted(sec_keys.get(code, set()), key=lambda k: (len(k) > 0, k)):
-                items = sorted(shown.get((code, key), []), key=lambda x: (x["folder"], x["name"]))
-                n_files = file_counts[(code, key)]
-                tab_files += n_files
-                label = section_label(key)
-                if disp == OTHER:
-                    label = f"{code} / {label}"
-                sections.append({"key": list(key), "label": label, "discipline": disc_of(key),
-                                 "files": n_files, "items": items})
-        links = sum(len(s["items"]) for s in sections)
-        total_links += links
-        tab_items = [it for s in sections for it in s["items"]]
-        titled = sum(1 for it in tab_items if it["sheet_title"])
-        tabs.append({
-            "id": f"t{i}",
-            "code": disp,
-            "label": TYPE_LABELS.get(disp, disp),
-            "files": tab_files,
-            "links": links,
-            "titled": titled,
-            "untitled": len(tab_items) - titled,
-            "sections": sections,
+    cards = []
+    for item, title, label, title_files, others in picked:
+        path = tuple(item["path"])
+        ref_in_name = card_ref(item["name"])
+        # A card whose reference is on the sheet shows the sheet's title and the sheet's
+        # reference. The revision is ignored when the exact reference is not on the sheet.
+        hit, how = find_title(ref_in_name, exact, by_number)
+        code = hit["ref"] if hit else ref_in_name
+        cards.append({
+            "path": path,
+            "name": item["name"],
+            "file_id": item["id"],
+            "title": hit["title"] if hit else title,
+            "sheet_title": hit["title"] if hit else "",
+            "code": code,
+            "match": how,
+            "label": label,
+            "date": fmt_date(item["created"]),
+            "type": type_of(code, path),
+            "disc": disc_of(code, path[1:2]),
+            "title_files": title_files,
+            "others": others,
         })
-    all_items = [it for t in tabs for s in t["sections"] for it in s["items"]]
-    titled_total = sum(1 for it in all_items if it["sheet_title"])
-    titled_exact = sum(1 for it in all_items if it["match"] == "exact")
+
+    by_type = {}
+    for c in cards:
+        by_type.setdefault(c["type"], []).append(c)
+    for code in by_type:
+        by_type[code].sort(key=lambda c: (c["path"], c["name"]))
+
+    code_counts = collections.Counter(c["code"] for c in cards if c["code"])
+    shared_codes = sum(1 for n in code_counts.values() if n > 1)
+    shared_cards = sum(n for n in code_counts.values() if n > 1)
+
+    types = []
+    for code in TYPE_ORDER + [OTHER]:
+        items = by_type.get(code, [])
+        titled = sum(1 for c in items if c["sheet_title"])
+        types.append({
+            "code": code,
+            "label": TYPE_LABELS.get(code, code),
+            "files": sum(1 + len(c["title_files"]) + len(c["others"]) for c in items),
+            "cards": len(items),
+            "titled": titled,
+            "untitled": len(items) - titled,
+        })
+    all_cards = cards
+    titled_total = sum(1 for c in all_cards if c["sheet_title"])
+    titled_exact = sum(1 for c in all_cards if c["match"] == "exact")
+    totals = {
+        "files": len(kept),
+        "spreadsheets_excluded": excluded,
+        "folders": len(folder_paths),
+        "cards": len(all_cards),
+        "links": len(all_cards),
+        "titled_cards": titled_total,
+        "titled_exact": titled_exact,
+        "titled_by_revision": titled_total - titled_exact,
+        "untitled_cards": len(all_cards) - titled_total,
+        "cards_with_code": sum(1 for c in all_cards if c["code"]),
+        "files_on_cards": sum(1 + len(c["title_files"]) + len(c["others"]) for c in all_cards),
+        "codes_on_more_than_one_card": shared_codes,
+        "cards_sharing_a_code": shared_cards,
+        "sheet_duplicated_references": sheet_summary.get("duplicated_references", 0),
+        "sheet_conflicting_duplicates": len(sheet_summary.get("conflicting_duplicates", [])),
+        "sheet_numbers_with_different_titles": len(sheet_summary.get("numbers_with_different_titles", [])),
+        "sheet_unusable_reference_cells": sheet_summary.get("unusable_reference_cells", 0),
+    }
+    return {"types": types, "by_type": by_type, "totals": totals}
+
+
+def card_row(c, folder_index):
+    """One card as a short list, in CARD_FIELDS order."""
+    return [
+        c["title"],
+        c["code"],
+        {"exact": "e", "revision": "r"}.get(c["match"], ""),
+        c["name"],
+        folder_index,
+        c["file_id"],
+        "R" if c["label"] == "Reply" else "O",
+        c["date"],
+        c["disc"],
+        " | ".join(c["title_files"]),
+        " | ".join(c["others"]),
+    ]
+
+
+def build_json(model, generated_at):
+    folder_index = FolderTable()
+    cards = {}
+    for code, items in model["by_type"].items():
+        cards[code] = [card_row(c, folder_index.get(c["path"])) for c in items]
     return {
-        "tabs": tabs,
-        "totals": {
-            "files": len(kept),
-            "spreadsheets_excluded": excluded,
-            "links_shown": total_links,
-            "cards": len(all_items),
-            "titled_cards": titled_total,
-            "titled_exact": titled_exact,
-            "titled_by_revision": titled_total - titled_exact,
-            "untitled_cards": len(all_items) - titled_total,
-            "files_on_cards": sum(1 + len(it["title_files"]) + len(it["others"]) for it in all_items),
-            "folders": len(folder_paths),
-            "other_codes": other_codes,
-        },
+        "title": "CAIRO GATE DASHBOARD",
+        "archive_url": ARCHIVE_URL,
+        "generated_at": generated_at,
+        "totals": model["totals"],
+        "card_fields": CARD_FIELDS,
+        "types": model["types"],
+        "folders": folder_index.rows,
+        "cards": cards,
     }
 
 
@@ -386,6 +480,7 @@ body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--f
 .logo { display: block; width: min(100%, 220px); height: auto; }
 h1 { margin: 14px 0 0; font-size: 2rem; line-height: 1.05; font-weight: 700; letter-spacing: .02em; text-transform: uppercase; overflow-wrap: anywhere; }
 .updated { margin: 8px 0 0; color: var(--muted); font-size: .9rem; }
+.totals { margin: 4px 0 0; color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; }
 .archive { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; margin: 14px 0 0; padding: 10px 16px; max-width: 100%; background: var(--accent); color: var(--on-accent); border: 1px solid var(--accent); border-radius: 8px; font-weight: 700; letter-spacing: .03em; text-decoration: none; }
 .archive:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .filters { padding: 12px 16px 14px; background: var(--surface); border-bottom: 1px solid var(--line); }
@@ -393,24 +488,25 @@ h1 { margin: 14px 0 0; font-size: 2rem; line-height: 1.05; font-weight: 700; let
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
 .chip { min-height: 44px; min-width: 52px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; font-weight: 700; letter-spacing: .03em; cursor: pointer; user-select: none; }
 .chip[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-.chip:focus-visible, .search input:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.chip:focus-visible, .search input:focus-visible, .more:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .search input { display: block; width: 100%; min-height: 44px; margin: 0; padding: 10px 12px; font: inherit; font-size: 16px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
 .search input::placeholder { color: var(--muted); }
+.count { margin: 10px 0 0; color: var(--muted); font-size: .9rem; min-height: 1.2em; }
 .panel { padding: 16px 16px 4px; }
-.panel-head { margin: 0 0 16px; color: var(--muted); font-size: .95rem; }
 .sec { margin: 0 0 24px; }
-.sec h2 { margin: 0 0 10px; padding-bottom: 6px; border-bottom: 2px solid var(--ink); font-size: 1.25rem; line-height: 1.2; font-weight: 700; overflow-wrap: anywhere; }
+.sec h2 { margin: 0 0 4px; padding-bottom: 6px; border-bottom: 2px solid var(--ink); font-size: 1.25rem; line-height: 1.2; font-weight: 700; overflow-wrap: anywhere; }
+.panel-head { margin: 6px 0 10px; color: var(--muted); font-size: .92rem; }
 .files { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr; gap: 10px; }
 .file { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 0; }
-.file a { display: block; color: var(--link); font-weight: 600; font-size: .95rem; line-height: 1.4; overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 3px; }
-.card-title { margin: 0 0 6px; font-size: 1rem; line-height: 1.35; font-weight: 700; overflow-wrap: anywhere; }
+.file a { display: inline-block; margin-top: 6px; min-height: 44px; line-height: 44px; color: var(--link); font-weight: 600; font-size: .95rem; overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 3px; }
 .file a:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; border-radius: 4px; }
-.dates { margin: 10px 0 0; }
-.dates div { min-width: 0; }
-.dates dt { font-size: .8rem; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
-.dates dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
-.where { margin: 6px 0 0; color: var(--muted); font-size: .82rem; overflow-wrap: anywhere; }
+.card-title { margin: 0 0 4px; font-size: 1rem; line-height: 1.35; font-weight: 700; overflow-wrap: anywhere; }
+.code { margin: 0; font-size: .88rem; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.where { margin: 4px 0 0; color: var(--muted); font-size: .82rem; overflow-wrap: anywhere; }
+.dates { margin: 6px 0 0; font-size: .85rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.more { display: block; width: 100%; min-height: 44px; margin: 12px 0 0; padding: 10px 16px; background: var(--surface); color: var(--ink); border: 1px solid var(--ink); border-radius: 8px; font: inherit; font-weight: 700; cursor: pointer; }
 .empty { margin: 0; color: var(--muted); }
+.status { margin: 0; padding: 16px; color: var(--muted); }
 .nomatch { margin: 0 0 16px; padding: 14px; background: var(--surface); border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); }
 .legend { margin: 8px 16px 32px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: .9rem; }
 .legend p { margin: 0 0 8px; }
@@ -422,14 +518,29 @@ h1 { margin: 14px 0 0; font-size: 2rem; line-height: 1.05; font-weight: 700; let
 }
 """
 
+# Shows the cards from data.json in batches of BATCH per type. Card text is set with
+# textContent, never as HTML, because file and folder names are data.
 SCRIPT = """
 (function () {
+  "use strict";
+  var BATCH = 30;
+  var FILE_URL = "https://drive.google.com/file/d/";
   var typeBtns = document.querySelectorAll("[data-type-btn]");
   var discBtns = document.querySelectorAll("[data-disc-btn]");
   var box = document.getElementById("q");
   var none = document.getElementById("nomatch");
-  var panels = document.querySelectorAll("[data-panel]");
-  var type = "All", disc = "All";
+  var holder = document.getElementById("sections");
+  var status = document.getElementById("status");
+  var countLine = document.getElementById("count");
+  var shownType = "All", shownDisc = "All";
+  var paths = [], sections = [];
+
+  function el(tag, cls, s) {
+    var e = document.createElement(tag);
+    if (cls) { e.className = cls; }
+    if (s !== undefined) { e.textContent = s; }
+    return e;
+  }
 
   function pick(btns, attr, value) {
     for (var i = 0; i < btns.length; i++) {
@@ -437,97 +548,153 @@ SCRIPT = """
     }
   }
 
-  function apply() {
-    var text = box.value.trim().toLowerCase();
-    var filtering = text !== "" || disc !== "All";
-    var visible = 0;
-    for (var p = 0; p < panels.length; p++) {
-      var panel = panels[p];
-      var show = type === "All" ? panel.getAttribute("data-links") !== "0"
-                                : panel.getAttribute("data-panel") === type;
-      panel.hidden = !show;
-      if (!show) { continue; }
-      var empty = panel.querySelector("[data-empty]");
-      if (empty) { empty.hidden = filtering; }
-      var secs = panel.querySelectorAll("[data-sec]");
-      for (var s = 0; s < secs.length; s++) {
-        var n = 0;
-        var cards = secs[s].querySelectorAll("[data-card]");
-        for (var c = 0; c < cards.length; c++) {
-          var card = cards[c];
-          var ok = (disc === "All" || card.getAttribute("data-disc") === disc) &&
-                   (text === "" || card.getAttribute("data-search").indexOf(text) !== -1);
-          card.hidden = !ok;
-          if (ok) { n++; }
-        }
-        secs[s].hidden = filtering && n === 0;
-        visible += n;
+  function cardNode(c) {
+    var li = el("li", "file");
+    li.appendChild(el("h3", "card-title", c[0]));
+    li.appendChild(el("p", "code", "Code: " + (c[1] || "\\u2014")));
+    if (c[2] === "" && c[3] && c[3] !== c[0]) { li.appendChild(el("p", "where", c[3])); }
+    if (c[4] >= 0) { li.appendChild(el("p", "where", paths[c[4]])); }
+    if (c[9]) { li.appendChild(el("p", "where", "Title file: " + c[9])); }
+    if (c[10]) { li.appendChild(el("p", "where", "Other files: " + c[10])); }
+    var a = el("a", "", c[6] === "R" ? "Reply" : "Open file");
+    a.href = FILE_URL + c[5] + "/view";
+    a.target = "_blank";
+    a.rel = "noopener";
+    li.appendChild(a);
+    li.appendChild(el("p", "dates", "Date: " + c[7]));
+    return li;
+  }
+
+  function renderMore(s) {
+    var total = s.matches.length;
+    var end = Math.min(s.limit, total);
+    var frag = document.createDocumentFragment();
+    for (var i = s.rendered; i < end; i++) { frag.appendChild(cardNode(s.matches[i])); }
+    s.ul.appendChild(frag);
+    s.rendered = end;
+    var left = total - end;
+    var line = s.files + " files \\u00b7 " + s.cards + " cards";
+    if (s.filtering) { line += " \\u00b7 " + total + " match"; }
+    if (end < total) { line += " \\u00b7 showing " + end; }
+    s.meta.textContent = line;
+    s.more.hidden = left <= 0;
+    s.more.textContent = "Show " + Math.min(BATCH, left) + " more (" + left + " left)";
+  }
+
+  function buildSections(d) {
+    holder.textContent = "";
+    sections = [];
+    for (var t = 0; t < d.types.length; t++) {
+      var info = d.types[t];
+      var sec = el("section", "sec");
+      sec.appendChild(el("h2", "", info.code + " \\u00b7 " + info.label));
+      var meta = el("p", "panel-head", "");
+      var ul = el("ul", "files");
+      var empty = el("p", "empty", "No files yet");
+      var more = el("button", "more", "");
+      more.type = "button";
+      sec.appendChild(meta);
+      sec.appendChild(ul);
+      sec.appendChild(empty);
+      sec.appendChild(more);
+      holder.appendChild(sec);
+      var cards = (d.cards && d.cards[info.code]) || [];
+      var s = {
+        code: info.code, cards: cards.length, files: info.files, sec: sec, meta: meta, ul: ul,
+        empty: empty, more: more, list: cards, search: [], matches: [], rendered: 0,
+        limit: BATCH, filtering: false
+      };
+      for (var i = 0; i < cards.length; i++) {
+        var c = cards[i];
+        s.search.push((c[0] + " " + c[1] + " " + c[3] + " " + (c[4] >= 0 ? paths[c[4]] : "") + " " +
+                       c[9] + " " + c[10]).toLowerCase());
       }
+      more.addEventListener("click", (function (sv) {
+        return function () { sv.limit += BATCH; renderMore(sv); };
+      })(s));
+      sections.push(s);
     }
-    none.hidden = !(filtering && visible === 0);
+  }
+
+  function apply() {
+    var q = box.value.trim().toLowerCase();
+    var filtering = q !== "" || shownDisc !== "All";
+    var matched = 0;
+    for (var k = 0; k < sections.length; k++) {
+      var s = sections[k];
+      var show = shownType === "All" || shownType === s.code;
+      s.sec.hidden = !show;
+      if (!show) { continue; }
+      var m = [];
+      for (var i = 0; i < s.list.length; i++) {
+        var c = s.list[i];
+        if (shownDisc !== "All" && c[8] !== shownDisc) { continue; }
+        if (q !== "" && s.search[i].indexOf(q) === -1) { continue; }
+        m.push(c);
+      }
+      s.matches = m;
+      s.filtering = filtering;
+      s.limit = BATCH;
+      s.rendered = 0;
+      s.ul.textContent = "";
+      s.empty.hidden = s.list.length !== 0 || filtering;
+      s.sec.hidden = filtering && m.length === 0;
+      matched += m.length;
+      renderMore(s);
+    }
+    none.hidden = !(filtering && matched === 0);
+    countLine.textContent = filtering ? matched + " cards match" : "";
   }
 
   for (var i = 0; i < typeBtns.length; i++) {
     typeBtns[i].addEventListener("click", function () {
-      type = this.getAttribute("data-type-btn");
-      pick(typeBtns, "data-type-btn", type);
+      shownType = this.getAttribute("data-type-btn");
+      pick(typeBtns, "data-type-btn", shownType);
       apply();
     });
   }
   for (var j = 0; j < discBtns.length; j++) {
     discBtns[j].addEventListener("click", function () {
-      disc = this.getAttribute("data-disc-btn");
-      pick(discBtns, "data-disc-btn", disc);
+      shownDisc = this.getAttribute("data-disc-btn");
+      pick(discBtns, "data-disc-btn", shownDisc);
       apply();
     });
   }
   box.addEventListener("input", apply);
-  apply();
+
+  fetch("data.json")
+    .then(function (r) { if (!r.ok) { throw new Error("load"); } return r.json(); })
+    .then(function (d) {
+      paths = new Array(d.folders.length);
+      for (var f = 0; f < d.folders.length; f++) {
+        var row = d.folders[f];
+        paths[f] = (row[0] >= 0 ? paths[row[0]] + " / " : "") + row[1];
+      }
+      buildSections(d);
+      status.hidden = true;
+      apply();
+    })
+    .catch(function () {
+      status.textContent = "The card list could not be loaded. Please try again later.";
+      status.hidden = false;
+    });
 })();
 """
 
 
-def render_page(model, generated_text, logo_b64):
-    tabs = model["tabs"]
+def render_page(model_totals, types, generated_text, logo_b64):
+    display = TYPE_ORDER + [OTHER]
     type_chips = '<button type="button" class="chip" data-type-btn="All" aria-pressed="true">All</button>' + "".join(
-        f'<button type="button" class="chip" data-type-btn="{esc(t["code"])}" aria-pressed="false"'
-        f' title="{esc(t["label"])}">{esc(t["code"])}</button>'
-        for t in tabs)
+        f'<button type="button" class="chip" data-type-btn="{esc(code)}" aria-pressed="false"'
+        f' title="{esc(TYPE_LABELS.get(code, code))}">{esc(code)}</button>'
+        for code in display)
     disc_chips = '<button type="button" class="chip" data-disc-btn="All" aria-pressed="true">All</button>' + "".join(
         f'<button type="button" class="chip" data-disc-btn="{esc(d)}" aria-pressed="false"'
         f' title="{esc(DISC.get(d, d))}">{esc(d)}</button>'
         for d in DISC_ORDER)
-
-    panels = []
-    for t in tabs:
-        secs = []
-        for s in t["sections"]:
-            if s["items"]:
-                cards = "".join(
-                    f'<li class="file" data-card data-disc="{esc(it["discipline"])}" '
-                    f'data-search="{esc(" ".join([it["title"], it["ref"], it["name"], it["folder"], s["label"], *it["title_files"], *it["others"]]).lower())}">'
-                    f'<h3 class="card-title">{esc(it["title"])}</h3>'
-                    + (f'<p class="where">{esc(it["ref"])}</p>' if it["ref"] else '') +
-                    f'<a href="{esc(it["link"])}" target="_blank" rel="noopener">{esc(it["link_label"])}</a>'
-                    + (f'<p class="where">{esc(it["name"])}</p>' if it["name"] != it["title"] and not it["ref"] else '') +
-                    (f'<p class="where">{esc(it["folder"])}</p>' if it["folder"] else '') +
-                    (f'<p class="where">Title file: {esc(", ".join(it["title_files"]))}</p>' if it["title_files"] else '') +
-                    (f'<p class="where">Other files: {esc(", ".join(it["others"]))}</p>' if it["others"] else '') +
-                    f'<dl class="dates"><div><dt>Date</dt><dd>{esc(it["date"])}</dd></div></dl></li>'
-                    for it in s["items"])
-                body = f'<ul class="files">{cards}</ul>'
-            else:
-                body = '<p class="empty">No files yet</p>'
-            secs.append(f'<section class="sec" data-sec><h2>{esc(s["label"])}</h2>{body}</section>')
-        if not secs:
-            secs.append('<p class="empty" data-empty>No files yet</p>')
-        nf = t["files"]
-        head = (f'<p class="panel-head">{nf} file{"s" if nf != 1 else ""} &middot; '
-                f'{t["links"]} link{"s" if t["links"] != 1 else ""}</p>')
-        panels.append(
-            f'<section class="panel" data-panel="{esc(t["code"])}" data-links="{t["links"]}" '
-            f'aria-label="{esc(t["label"])}">{head}{"".join(secs)}</section>')
-
+    t = model_totals
+    totals_text = (f"{t['files']:,} files · {t['folders']:,} folders · {t['cards']:,} cards · "
+                   f"{t['titled_cards']:,} with a sheet title · {t['untitled_cards']:,} without")
     logo = (f'<img class="logo" src="data:image/jpeg;base64,{logo_b64}" width="757" height="132" alt="UNII DESIGN logo">'
             if logo_b64 else "")
     return f'''<!doctype html>
@@ -547,6 +714,7 @@ def render_page(model, generated_text, logo_b64):
   {logo}
   <h1>CAIRO GATE DASHBOARD</h1>
   <p class="updated">Last updated: {esc(generated_text)}</p>
+  <p class="totals">{esc(totals_text)}</p>
   <a class="archive" href="{esc(ARCHIVE_URL)}" target="_blank" rel="noopener">Full archive</a>
 </header>
 <section class="filters" aria-label="Filters">
@@ -555,17 +723,19 @@ def render_page(model, generated_text, logo_b64):
   <p class="filter-label">Discipline</p>
   <div class="chips" role="group" aria-label="Discipline">{disc_chips}</div>
   <div class="search" role="search">
-    <label class="sr" for="q">Search titles, file names and folder names</label>
-    <input id="q" type="search" placeholder="Search title, file or folder" autocomplete="off" autocapitalize="none" spellcheck="false">
+    <label class="sr" for="q">Search titles, codes, file names and folder names</label>
+    <input id="q" type="search" placeholder="Search title, code, file or folder" autocomplete="off" autocapitalize="none" spellcheck="false">
   </div>
+  <p id="count" class="count" aria-live="polite"></p>
 </section>
 <main>
 <p id="nomatch" class="nomatch" hidden>No files match. Try another word, or set the buttons back to All.</p>
-{"".join(panels)}
+<div id="sections" class="panel"><p id="status" class="status">Loading the cards...</p></div>
 </main>
+<noscript><p class="status">The card list needs JavaScript to show.</p></noscript>
 <footer class="legend">
-  <p>DOC documents, MIR material inspection requests, RFA requests for approval, RFI requests for information, SHD shop drawings, WIR work inspection requests.</p>
-  <p>STR structural, ARC architectural, ELEC electrical, MEC mechanical.</p>
+  <p>DOC documents, MAR material approvals, MIR material inspection requests, RFA requests for approval, RFI requests for information, SHD shop drawings, WIR work inspection requests, ASB as built, LTR letters, TRN transmittals, NCR non conformance reports, JSI job site instructions, CPR change requests, SNA start new activity, RFC requests for change.</p>
+  <p>STR structural, ARC architectural, ELEC electrical, MEC mechanical, SUR survey.</p>
 </footer>
 <script>{SCRIPT}</script>
 </body>
@@ -590,32 +760,31 @@ def main():
         return 1
     model = build_model(files, folder_paths, sheet_titles)
     generated_text = now.strftime("%Y-%m-%d %H:%M UTC")
+    generated_at = now.isoformat().replace("+00:00", "Z")
 
     logo_b64 = ""
     if os.path.exists(LOGO):
         with open(LOGO, "rb") as fh:
             logo_b64 = base64.b64encode(fh.read()).decode("ascii")
 
-    data = {
-        "title": "CAIRO GATE DASHBOARD",
-        "archive_url": ARCHIVE_URL,
-        "generated_at": now.isoformat().replace("+00:00", "Z"),
-        **model,
-    }
-    write_atomic(DATA_OUT, json.dumps(data, ensure_ascii=False, indent=1) + "\n")
-    write_atomic(INDEX_OUT, render_page(model, generated_text, logo_b64))
+    data = build_json(model, generated_at)
+    write_atomic(DATA_OUT, json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n")
+    write_atomic(INDEX_OUT, render_page(model["totals"], model["types"], generated_text, logo_b64))
 
     tot = model["totals"]
-    per_tab = ", ".join(f'{t["code"]} {t["files"]}' for t in model["tabs"])
-    per_type = ", ".join(f'{t["code"]} {t["links"]} cards, {t["titled"]} titled' for t in model["tabs"] if t["links"])
+    per_type = ", ".join(f'{t["code"]} {t["cards"]} cards, {t["titled"]} titled' for t in model["types"] if t["cards"])
     print(f"Scan done at {generated_text}: {tot['files']} files, "
           f"{tot['spreadsheets_excluded']} spreadsheet files left out, "
-          f"{tot['cards']} cards, {tot['links_shown']} links shown, "
+          f"{tot['cards']} cards, {tot['links']} links, "
           f"{tot['files_on_cards']} files on cards, {tot['folders']} folders. "
           f"Titled cards: {tot['titled_cards']} ({tot['titled_exact']} exact, "
-          f"{tot['titled_by_revision']} ignoring revision), untitled: {tot['untitled_cards']}. "
-          f"Per type with cards: {per_type or 'none'}. "
-          f"Other codes: {', '.join(tot['other_codes']) or 'none'}. Per tab: {per_tab}.")
+          f"{tot['titled_by_revision']} ignoring revision), untitled: {tot['untitled_cards']}, "
+          f"cards with a code: {tot['cards_with_code']}, "
+          f"codes on more than one card: {tot['codes_on_more_than_one_card']}. "
+          f"Sheet duplicates: {tot['sheet_duplicated_references']} "
+          f"({tot['sheet_conflicting_duplicates']} conflicting), unusable reference cells: "
+          f"{tot['sheet_unusable_reference_cells']}. "
+          f"Per type: {per_type or 'none'}.")
     return 0
 
 
