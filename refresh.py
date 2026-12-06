@@ -41,6 +41,10 @@ SHEET_EXT = (".xls", ".xlsx", ".xlsm", ".xlsb", ".ods", ".csv")
 FIELDS = ("nextPageToken,files(id,name,mimeType,parents,createdTime,webViewLink,"
           "shortcutDetails,trashed)")
 
+# Type buttons, in the order they show on the page. Any other type code found in
+# Drive goes under one "Other" button.
+TYPE_ORDER = ["DOC", "MAR", "WIR", "MIR", "SHD", "RFI", "RFA", "ASB", "LTR", "TRN", "NCR", "JSI"]
+OTHER = "Other"
 TYPE_LABELS = {
     "DOC": "Documents",
     "MIR": "Material inspection requests",
@@ -49,6 +53,8 @@ TYPE_LABELS = {
     "SHD": "Shop drawings",
     "WIR": "Work inspection requests",
 }
+# Discipline buttons, in the order they show on the page.
+DISC_ORDER = ["MEC", "ELEC", "SUR", "STR", "ARC"]
 DISC = {"STR": "Structural", "ARC": "Architectural", "ELEC": "Electrical", "MEC": "Mechanical"}
 
 
@@ -172,97 +178,113 @@ def section_label(parts):
     return " / ".join(f"{DISC[p]} ({p})" if p in DISC else p for p in parts)
 
 
+def disc_of(key):
+    """Discipline code of a card: the discipline folder it sits in, else empty."""
+    return key[0] if key and key[0] in DISC_ORDER else ""
+
+
 def build_model(files, folder_paths):
     excluded = sum(1 for f in files if f["spreadsheet"])
     kept = [f for f in files if not f["spreadsheet"]]
 
-    tab_names = {}          # tab code -> set of section keys (tuples)
+    def code_of(path):
+        # the top folder is the type code; files at the very top have none
+        return path[0] if path else "Other files"
+
+    def display_of(code):
+        return code if code in TYPE_ORDER else OTHER
+
+    sec_keys = {}  # type code -> set of section keys (tuples)
     for p in folder_paths:
         if not p:
             continue
-        tab_names.setdefault(p[0], set())
+        sec_keys.setdefault(p[0], set())
         if len(p) == 2:
-            tab_names[p[0]].add((p[1],))
+            sec_keys[p[0]].add((p[1],))
     for f in kept:
-        tab = f["path"][0] if f["path"] else "Other files"
-        tab_names.setdefault(tab, set()).add(tuple(f["path"][1:2]))
+        sec_keys.setdefault(code_of(f["path"]), set()).add(tuple(f["path"][1:2]))
 
-    # group files by tab, section and base name, then apply the UNII pair rule
+    # group files by type code, section and base name, then apply the UNII pair rule
     groups = {}
     for f in kept:
-        tab = f["path"][0] if f["path"] else "Other files"
         key = tuple(f["path"][1:2])
-        groups.setdefault((tab, key, tuple(f["path"]), base_name(f["name"])), []).append(f)
+        groups.setdefault((code_of(f["path"]), key, tuple(f["path"]), base_name(f["name"])), []).append(f)
 
-    shown = {}  # (tab, key) -> list of item dicts
-    for (tab, key, _full, base), items in groups.items():
+    shown = {}  # (type code, section key) -> list of card dicts
+    for (code, key, _full, base), items in groups.items():
         reply_files = [i for i in items if is_unii(i["name"])]
         if len(items) >= 2 and len(reply_files) == 1:
             # The UNII-prefixed file is the reply and holds the one link. The other
             # file(s) with the same base name are the title file(s): plain text only.
             reply = reply_files[0]
             title_items = [i for i in items if i is not reply]
-            title_files = sorted(i["name"] for i in title_items)
-            # RECEIVED is the creation date of the plain title file (the earliest one if
-            # there are several), SENT is the creation date of the UNII reply file.
-            received_src = min(title_items, key=lambda i: i["created"] or "9999")
-            cards = [(reply, base, "Reply", received_src, reply, title_files, [])]
+            cards = [(reply, base, "Reply", sorted(i["name"] for i in title_items), [])]
         elif len(items) >= 2:
             # same base name in the same folder (e.g. a PDF and a ZIP): one card.
             # Link the PDF if there is one, otherwise the first file; the rest are plain text.
             link_item = min(items, key=lambda i: (not i["name"].lower().endswith(".pdf"), i["name"]))
             others = sorted(i["name"] for i in items if i is not link_item)
-            cards = [(link_item, base, "Open file", link_item, None, [], others)]
+            cards = [(link_item, base, "Open file", [], others)]
         else:
             # a file with no partner keeps its own card, with its own name as the title
             only = items[0]
-            cards = [(only, only["name"], "Open file", only, None, [], [])]
-        for item, title, label, received_src, sent_src, title_files, others in cards:
-            shown.setdefault((tab, key), []).append({
+            cards = [(only, only["name"], "Open file", [], [])]
+        for item, title, label, title_files, others in cards:
+            # The date is the card file's own creation date: the UNII reply for a
+            # reply pair, the PDF for a PDF+ZIP card, or the file itself.
+            shown.setdefault((code, key), []).append({
                 "name": item["name"],
                 "title": title,
                 "link_label": label,
                 "folder": "/".join(item["path"][2:]),
                 "link": item["link"],
-                "received": fmt_date(received_src["created"]) if received_src else "—",
-                "sent": fmt_date(sent_src["created"]) if sent_src else "—",
+                "date": fmt_date(item["created"]),
+                "discipline": disc_of(key),
                 "title_files": title_files,
                 "others": others,
             })
 
-    file_counts = collections.Counter(
-        ((f["path"][0] if f["path"] else "Other files"), tuple(f["path"][1:2])) for f in kept)
-    ordered = [c for c in TYPE_LABELS if c in tab_names]
-    ordered += sorted(c for c in tab_names if c not in TYPE_LABELS)
+    file_counts = collections.Counter((code_of(f["path"]), tuple(f["path"][1:2])) for f in kept)
+    other_codes = sorted(c for c in sec_keys if display_of(c) == OTHER)
+    display = list(TYPE_ORDER) + ([OTHER] if other_codes else [])
 
     tabs = []
     total_links = 0
-    for i, code in enumerate(ordered):
-        keys = sorted(tab_names[code], key=lambda k: (len(k) > 0, k))
+    for i, disp in enumerate(display):
+        codes = other_codes if disp == OTHER else [disp]
         sections = []
         tab_files = 0
-        for key in keys:
-            items = sorted(shown.get((code, key), []), key=lambda x: (x["folder"], x["name"]))
-            n_files = file_counts[(code, key)]
-            tab_files += n_files
-            total_links += len(items)
-            sections.append({"key": list(key), "label": section_label(key), "files": n_files,
-                             "items": [{k: v for k, v in it.items() if not k.startswith("_")} for it in items]})
+        for code in codes:
+            for key in sorted(sec_keys.get(code, set()), key=lambda k: (len(k) > 0, k)):
+                items = sorted(shown.get((code, key), []), key=lambda x: (x["folder"], x["name"]))
+                n_files = file_counts[(code, key)]
+                tab_files += n_files
+                label = section_label(key)
+                if disp == OTHER:
+                    label = f"{code} / {label}"
+                sections.append({"key": list(key), "label": label, "discipline": disc_of(key),
+                                 "files": n_files, "items": items})
+        links = sum(len(s["items"]) for s in sections)
+        total_links += links
         tabs.append({
             "id": f"t{i}",
-            "code": code,
-            "label": TYPE_LABELS.get(code, code),
+            "code": disp,
+            "label": TYPE_LABELS.get(disp, disp),
             "files": tab_files,
-            "links": sum(len(s["items"]) for s in sections),
+            "links": links,
             "sections": sections,
         })
+    all_items = [it for t in tabs for s in t["sections"] for it in s["items"]]
     return {
         "tabs": tabs,
         "totals": {
             "files": len(kept),
             "spreadsheets_excluded": excluded,
             "links_shown": total_links,
+            "cards": len(all_items),
+            "files_on_cards": sum(1 + len(it["title_files"]) + len(it["others"]) for it in all_items),
             "folders": len(folder_paths),
+            "other_codes": other_codes,
         },
     }
 
@@ -278,18 +300,23 @@ CSS = """
   --font-text: "Barlow", system-ui, -apple-system, "Segoe UI", Arial, sans-serif;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-text); font-size: 16px; line-height: 1.45; color-scheme: light; }
-.sr { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .top { padding: 20px 16px 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
 .logo { display: block; width: min(100%, 220px); height: auto; }
 h1 { margin: 14px 0 0; font-size: 2rem; line-height: 1.05; font-weight: 700; letter-spacing: .02em; text-transform: uppercase; overflow-wrap: anywhere; }
 .updated { margin: 8px 0 0; color: var(--muted); font-size: .9rem; }
-.tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
-.tab { display: flex; flex-direction: column; justify-content: center; min-height: 56px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); cursor: pointer; min-width: 0; user-select: none; }
-.tab b { font-size: 1.3rem; line-height: 1; font-weight: 700; letter-spacing: .03em; }
-.tab small { font-size: .85rem; line-height: 1.2; margin-top: 3px; }
-.panel { display: none; padding: 16px 16px 4px; }
+.filters { padding: 12px 16px 14px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.filter-label { margin: 0 0 6px; color: var(--muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.chip { min-height: 44px; min-width: 52px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; font-weight: 700; letter-spacing: .03em; cursor: pointer; user-select: none; }
+.chip[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.chip:focus-visible, .search input:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.search input { display: block; width: 100%; min-height: 44px; margin: 0; padding: 10px 12px; font: inherit; font-size: 16px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+.search input::placeholder { color: var(--muted); }
+.panel { padding: 16px 16px 4px; }
 .panel-head { margin: 0 0 16px; color: var(--muted); font-size: .95rem; }
 .sec { margin: 0 0 24px; }
 .sec h2 { margin: 0 0 10px; padding-bottom: 6px; border-bottom: 2px solid var(--ink); font-size: 1.25rem; line-height: 1.2; font-weight: 700; overflow-wrap: anywhere; }
@@ -298,38 +325,98 @@ h1 { margin: 14px 0 0; font-size: 2rem; line-height: 1.05; font-weight: 700; let
 .file a { display: block; color: var(--link); font-weight: 600; font-size: .95rem; line-height: 1.4; overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 3px; }
 .card-title { margin: 0 0 6px; font-size: 1rem; line-height: 1.35; font-weight: 700; overflow-wrap: anywhere; }
 .file a:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; border-radius: 4px; }
-.dates { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 0; }
+.dates { margin: 10px 0 0; }
 .dates div { min-width: 0; }
 .dates dt { font-size: .8rem; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .dates dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
 .where { margin: 6px 0 0; color: var(--muted); font-size: .82rem; overflow-wrap: anywhere; }
 .empty { margin: 0; color: var(--muted); }
+.nomatch { margin: 0 0 16px; padding: 14px; background: var(--surface); border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); }
 .legend { margin: 8px 16px 32px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: .9rem; }
 .legend p { margin: 0 0 8px; }
 @media (min-width: 640px) {
-  .tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .files { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (min-width: 900px) {
-  .tabs { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .files { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+"""
+
+SCRIPT = """
+(function () {
+  var typeBtns = document.querySelectorAll("[data-type-btn]");
+  var discBtns = document.querySelectorAll("[data-disc-btn]");
+  var box = document.getElementById("q");
+  var none = document.getElementById("nomatch");
+  var panels = document.querySelectorAll("[data-panel]");
+  var type = "All", disc = "All";
+
+  function pick(btns, attr, value) {
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].setAttribute("aria-pressed", String(btns[i].getAttribute(attr) === value));
+    }
+  }
+
+  function apply() {
+    var text = box.value.trim().toLowerCase();
+    var filtering = text !== "" || disc !== "All";
+    var visible = 0;
+    for (var p = 0; p < panels.length; p++) {
+      var panel = panels[p];
+      var show = type === "All" ? panel.getAttribute("data-links") !== "0"
+                                : panel.getAttribute("data-panel") === type;
+      panel.hidden = !show;
+      if (!show) { continue; }
+      var empty = panel.querySelector("[data-empty]");
+      if (empty) { empty.hidden = filtering; }
+      var secs = panel.querySelectorAll("[data-sec]");
+      for (var s = 0; s < secs.length; s++) {
+        var n = 0;
+        var cards = secs[s].querySelectorAll("[data-card]");
+        for (var c = 0; c < cards.length; c++) {
+          var card = cards[c];
+          var ok = (disc === "All" || card.getAttribute("data-disc") === disc) &&
+                   (text === "" || card.getAttribute("data-search").indexOf(text) !== -1);
+          card.hidden = !ok;
+          if (ok) { n++; }
+        }
+        secs[s].hidden = filtering && n === 0;
+        visible += n;
+      }
+    }
+    none.hidden = !(filtering && visible === 0);
+  }
+
+  for (var i = 0; i < typeBtns.length; i++) {
+    typeBtns[i].addEventListener("click", function () {
+      type = this.getAttribute("data-type-btn");
+      pick(typeBtns, "data-type-btn", type);
+      apply();
+    });
+  }
+  for (var j = 0; j < discBtns.length; j++) {
+    discBtns[j].addEventListener("click", function () {
+      disc = this.getAttribute("data-disc-btn");
+      pick(discBtns, "data-disc-btn", disc);
+      apply();
+    });
+  }
+  box.addEventListener("input", apply);
+  apply();
+})();
 """
 
 
 def render_page(model, generated_text, logo_b64):
     tabs = model["tabs"]
-    radios = "".join(
-        f'<input type="radio" name="tab" id="{t["id"]}"{" checked" if i == 0 else ""} class="sr">'
-        for i, t in enumerate(tabs))
-    active_css = "\n".join(
-        f'#{t["id"]}:checked ~ .tabs label[for="{t["id"]}"] {{ background: var(--accent); color: var(--on-accent); border-color: var(--accent); }}\n'
-        f'#{t["id"]}:checked ~ main #p-{t["id"]} {{ display: block; }}\n'
-        f'#{t["id"]}:focus-visible ~ .tabs label[for="{t["id"]}"] {{ outline: 3px solid var(--ink); outline-offset: 2px; }}'
+    type_chips = '<button type="button" class="chip" data-type-btn="All" aria-pressed="true">All</button>' + "".join(
+        f'<button type="button" class="chip" data-type-btn="{esc(t["code"])}" aria-pressed="false"'
+        f' title="{esc(t["label"])}">{esc(t["code"])}</button>'
         for t in tabs)
-    navs = "".join(
-        f'<label for="{t["id"]}" class="tab"><b>{esc(t["code"])}</b><small>{esc(t["label"])}</small></label>'
-        for t in tabs)
+    disc_chips = '<button type="button" class="chip" data-disc-btn="All" aria-pressed="true">All</button>' + "".join(
+        f'<button type="button" class="chip" data-disc-btn="{esc(d)}" aria-pressed="false"'
+        f' title="{esc(DISC.get(d, d))}">{esc(d)}</button>'
+        for d in DISC_ORDER)
 
     panels = []
     for t in tabs:
@@ -337,29 +424,31 @@ def render_page(model, generated_text, logo_b64):
         for s in t["sections"]:
             if s["items"]:
                 cards = "".join(
-                    f'<li class="file"><h3 class="card-title">{esc(it["title"])}</h3>'
+                    f'<li class="file" data-card data-disc="{esc(it["discipline"])}" '
+                    f'data-search="{esc(" ".join([it["title"], it["name"], it["folder"], s["label"], *it["title_files"], *it["others"]]).lower())}">'
+                    f'<h3 class="card-title">{esc(it["title"])}</h3>'
                     f'<a href="{esc(it["link"])}" target="_blank" rel="noopener">{esc(it["link_label"])}</a>'
                     + (f'<p class="where">{esc(it["name"])}</p>' if it["name"] != it["title"] else '') +
                     (f'<p class="where">{esc(it["folder"])}</p>' if it["folder"] else '') +
-                    (f'<p class="where">Title file: {esc(", ".join(it["title_files"]))}</p>' if it.get("title_files") else '') +
-                    (f'<p class="where">Other files: {esc(", ".join(it["others"]))}</p>' if it.get("others") else '') +
-                    f'<dl class="dates"><div><dt>Received</dt><dd>{esc(it["received"])}</dd></div>'
-                    f'<div><dt>Sent</dt><dd>{esc(it["sent"])}</dd></div></dl></li>'
+                    (f'<p class="where">Title file: {esc(", ".join(it["title_files"]))}</p>' if it["title_files"] else '') +
+                    (f'<p class="where">Other files: {esc(", ".join(it["others"]))}</p>' if it["others"] else '') +
+                    f'<dl class="dates"><div><dt>Date</dt><dd>{esc(it["date"])}</dd></div></dl></li>'
                     for it in s["items"])
                 body = f'<ul class="files">{cards}</ul>'
             else:
                 body = '<p class="empty">No files yet</p>'
-            secs.append(f'<section class="sec"><h2>{esc(s["label"])}</h2>{body}</section>')
+            secs.append(f'<section class="sec" data-sec><h2>{esc(s["label"])}</h2>{body}</section>')
         if not secs:
-            secs.append('<p class="empty">No files yet</p>')
+            secs.append('<p class="empty" data-empty>No files yet</p>')
         nf = t["files"]
         head = (f'<p class="panel-head">{nf} file{"s" if nf != 1 else ""} &middot; '
                 f'{t["links"]} link{"s" if t["links"] != 1 else ""}</p>')
-        panels.append(f'<section class="panel" id="p-{t["id"]}" aria-label="{esc(t["label"])}">{head}{"".join(secs)}</section>')
+        panels.append(
+            f'<section class="panel" data-panel="{esc(t["code"])}" data-links="{t["links"]}" '
+            f'aria-label="{esc(t["label"])}">{head}{"".join(secs)}</section>')
 
     logo = (f'<img class="logo" src="data:image/jpeg;base64,{logo_b64}" width="757" height="132" alt="UNII DESIGN logo">'
             if logo_b64 else "")
-    tot = model["totals"]
     return f'''<!doctype html>
 <html lang="en">
 <head>
@@ -370,25 +459,33 @@ def render_page(model, generated_text, logo_b64):
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&display=swap" rel="stylesheet">
-<style>{CSS}
-{active_css}
-</style>
+<style>{CSS}</style>
 </head>
 <body>
-{radios}
 <header class="top">
   {logo}
   <h1>CAIRO GATE DASHBOARD</h1>
   <p class="updated">Last updated: {esc(generated_text)}</p>
 </header>
-<nav class="tabs" aria-label="File types">{navs}</nav>
+<section class="filters" aria-label="Filters">
+  <p class="filter-label">Type</p>
+  <div class="chips" role="group" aria-label="File type">{type_chips}</div>
+  <p class="filter-label">Discipline</p>
+  <div class="chips" role="group" aria-label="Discipline">{disc_chips}</div>
+  <div class="search" role="search">
+    <label class="sr" for="q">Search titles, file names and folder names</label>
+    <input id="q" type="search" placeholder="Search title, file or folder" autocomplete="off" autocapitalize="none" spellcheck="false">
+  </div>
+</section>
 <main>
+<p id="nomatch" class="nomatch" hidden>No files match. Try another word, or set the buttons back to All.</p>
 {"".join(panels)}
 </main>
 <footer class="legend">
   <p>DOC documents, MIR material inspection requests, RFA requests for approval, RFI requests for information, SHD shop drawings, WIR work inspection requests.</p>
   <p>STR structural, ARC architectural, ELEC electrical, MEC mechanical.</p>
 </footer>
+<script>{SCRIPT}</script>
 </body>
 </html>
 '''
@@ -428,7 +525,9 @@ def main():
     per_tab = ", ".join(f'{t["code"]} {t["files"]}' for t in model["tabs"])
     print(f"Scan done at {generated_text}: {tot['files']} files, "
           f"{tot['spreadsheets_excluded']} spreadsheet files left out, "
-          f"{tot['links_shown']} links shown, {tot['folders']} folders. Per tab: {per_tab}.")
+          f"{tot['cards']} cards, {tot['links_shown']} links shown, "
+          f"{tot['files_on_cards']} files on cards, {tot['folders']} folders. "
+          f"Other codes: {', '.join(tot['other_codes']) or 'none'}. Per tab: {per_tab}.")
     return 0
 
 
