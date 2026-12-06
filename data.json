@@ -1,6 +1,6 @@
 {
  "title": "CAIRO GATE DASHBOARD",
- "generated_at": "2026-12-06T10:45:39Z",
+ "generated_at": "2026-12-06T10:56:07Z",
  "tabs": [
   {
    "id": "t0",
@@ -24,7 +24,8 @@
        "sent": "6 Dec 2026",
        "receipt": [
         "CG-PK31A-INN-UNI-DOC-STR-01021-00.pdf"
-       ]
+       ],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-DOC-STR-01022-00.pdf",
@@ -32,7 +33,8 @@
        "link": "https://drive.google.com/file/d/14jVtJfscnAieDG5Fof7ez2WHcWd1W7b_/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-DOC-STR-01023-00.pdf",
@@ -40,7 +42,8 @@
        "link": "https://drive.google.com/file/d/1o3LRb6UU_Orr1hZ_21F6LbThjVIJqSxv/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-DOC-STR-01024-00.pdf",
@@ -48,7 +51,8 @@
        "link": "https://drive.google.com/file/d/1QkkByhssp8ezYHIlZdj1K0lA8gONZ0uq/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       }
      ]
     }
@@ -74,7 +78,8 @@
        "link": "https://drive.google.com/file/d/1SfhR35uYZUh4L4PS-JJP-jpRYb4mnQM_/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       }
      ]
     },
@@ -93,7 +98,8 @@
        "sent": "6 Dec 2026",
        "receipt": [
         "CG-PK31A-INN-UNI-MIR-ST-00098-00.pdf"
-       ]
+       ],
+       "others": []
       }
      ]
     }
@@ -119,7 +125,8 @@
        "link": "https://drive.google.com/file/d/1tB2HKDx_Quq-i5dCEdItjAHMkvUMuId1/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       }
      ]
     },
@@ -136,7 +143,8 @@
        "link": "https://drive.google.com/file/d/1AAzGXLCHbpIMQIpGsfJp06YhqjciHQ_h/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       }
      ]
     }
@@ -162,7 +170,8 @@
        "link": "https://drive.google.com/file/d/1nd75zmiB70TmIXmM602_acgcL7mCmSv0/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       }
      ]
     }
@@ -173,7 +182,7 @@
    "code": "SHD",
    "label": "Shop drawings",
    "files": 13,
-   "links": 13,
+   "links": 7,
    "sections": [
     {
      "key": [
@@ -188,15 +197,10 @@
        "link": "https://drive.google.com/file/d/1DC-ClmF9AfuIxFI4swgxH87ZmfyVRzXD/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
-      },
-      {
-       "name": "CG-PK31A-INN-UNI-SHD-ARC-00529-00.zip",
-       "folder": "CG-PK31A-INN-UNI-SHD-ARC-00529-00",
-       "link": "https://drive.google.com/file/d/1VGpK8xG6zOKR3HsJ5ilV5ffFZZeLxsgc/view?usp=drivesdk",
-       "received": "6 Dec 2026",
-       "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": [
+        "CG-PK31A-INN-UNI-SHD-ARC-00529-00.zip"
+       ]
       },
       {
        "name": "CG-PK31A-INN-UNI-SHD-ARC-00531-00.pdf",
@@ -204,15 +208,10 @@
        "link": "https://drive.google.com/file/d/1HO9_L5inMmqw39W-7iJB5xrRSLB9m-Kw/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
-      },
-      {
-       "name": "CG-PK31A-INN-UNI-SHD-ARC-00531-00.zip",
-       "folder": "CG-PK31A-INN-UNI-SHD-ARC-00531-00",
-       "link": "https://drive.google.com/file/d/1uhDlh1nBabpm999kifdeA9Dry0OJOv38/view?usp=drivesdk",
-       "received": "6 Dec 2026",
-       "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": [
+        "CG-PK31A-INN-UNI-SHD-ARC-00531-00.zip"
+       ]
       }
      ]
     },
@@ -229,15 +228,10 @@
        "link": "https://drive.google.com/file/d/1ijGdg-MOvp6IYHlsrPZCDZh_7wtjH2c-/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
-      },
-      {
-       "name": "CG-PK31A-INN-UNI-SHD-ELE-00453-02.zip",
-       "folder": "CG-PK31A-INN-UNI-SHD-ELE-00453-02",
-       "link": "https://drive.google.com/file/d/1qtwWR6-axuhap-Dy_cfJSvBL-YyN-qQg/view?usp=drivesdk",
-       "received": "6 Dec 2026",
-       "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": [
+        "CG-PK31A-INN-UNI-SHD-ELE-00453-02.zip"
+       ]
       },
       {
        "name": "CG-PK31A-INN-UNI-SHD-ELE-00454-01.pdf",
@@ -245,15 +239,10 @@
        "link": "https://drive.google.com/file/d/1YKysKJXaXl7EU7bfIaNlKxFEtZSsmcNm/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
-      },
-      {
-       "name": "CG-PK31A-INN-UNI-SHD-ELE-00454-01.zip",
-       "folder": "CG-PK31A-INN-UNI-SHD-ELE-00454-01",
-       "link": "https://drive.google.com/file/d/1fxpXvAeOrrtgswSwNNlxTTdjYt23wZPC/view?usp=drivesdk",
-       "received": "6 Dec 2026",
-       "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": [
+        "CG-PK31A-INN-UNI-SHD-ELE-00454-01.zip"
+       ]
       },
       {
        "name": "CG-PK31A-INN-UNI-SHD-ELE-00530-00.pdf",
@@ -261,15 +250,10 @@
        "link": "https://drive.google.com/file/d/1PvHR5d568DwyjwLQw10v3UGMrWZiLgCl/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
-      },
-      {
-       "name": "CG-PK31A-INN-UNI-SHD-ELE-00530-00.zip",
-       "folder": "CG-PK31A-INN-UNI-SHD-ELE-00530-00",
-       "link": "https://drive.google.com/file/d/1rrenz5CLRIxcQQShcE9ni3zXdMMBGVG-/view?usp=drivesdk",
-       "received": "6 Dec 2026",
-       "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": [
+        "CG-PK31A-INN-UNI-SHD-ELE-00530-00.zip"
+       ]
       }
      ]
     },
@@ -286,15 +270,10 @@
        "link": "https://drive.google.com/file/d/1kG3AfJZf-Ho6hU7YNECPkVZfNACl0rCB/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
-      },
-      {
-       "name": "CG-PK31A-INN-UNI-SHD-MEC-00495-01.zip",
-       "folder": "CG-PK31A-INN-UNI-SHD-MEC-00495-01/REV 01",
-       "link": "https://drive.google.com/file/d/1f6Am5vKdyb9X_ObhUVlFEGT_c7BssEbo/view?usp=drivesdk",
-       "received": "6 Dec 2026",
-       "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": [
+        "CG-PK31A-INN-UNI-SHD-MEC-00495-01.zip"
+       ]
       },
       {
        "name": "CG-PK31A-POD-BA1-ME-CM-INN-SHD-350021-01.dwg",
@@ -302,7 +281,8 @@
        "link": "https://drive.google.com/file/d/1btuzvYekYdEQDkUtXJSyM4hz5XKIHQUW/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       }
      ]
     }
@@ -330,7 +310,8 @@
        "sent": "6 Dec 2026",
        "receipt": [
         "CG-PK31A-INN-UNI-WIR-ARC-00214-00.pdf"
-       ]
+       ],
+       "others": []
       },
       {
        "name": "Unii-CG-PK31A-INN-UNI-WIR-ARC-00215-00-Reply.pdf",
@@ -340,7 +321,8 @@
        "sent": "6 Dec 2026",
        "receipt": [
         "CG-PK31A-INN-UNI-WIR-ARC-00215-00.pdf"
-       ]
+       ],
+       "others": []
       },
       {
        "name": "Unii-CG-PK31A-INN-UNI-WIR-ARC-00216-00-Reply.pdf",
@@ -350,7 +332,8 @@
        "sent": "6 Dec 2026",
        "receipt": [
         "CG-PK31A-INN-UNI-WIR-ARC-00216-00.pdf"
-       ]
+       ],
+       "others": []
       },
       {
        "name": "Unii-CG-PK31A-INN-UNI-WIR-ARC-00217-00-Reply.pdf",
@@ -360,7 +343,8 @@
        "sent": "6 Dec 2026",
        "receipt": [
         "CG-PK31A-INN-UNI-WIR-ARC-00217-00.pdf"
-       ]
+       ],
+       "others": []
       },
       {
        "name": "Unii-CG-PK31A-INN-UNI-WIR-ARC-00218-00-Reply.pdf",
@@ -370,7 +354,8 @@
        "sent": "6 Dec 2026",
        "receipt": [
         "CG-PK31A-INN-UNI-WIR-ARC-00218-00.pdf"
-       ]
+       ],
+       "others": []
       },
       {
        "name": "Unii-CG-PK31A-INN-UNI-WIR-ARC-00219-00-reply.pdf",
@@ -380,7 +365,8 @@
        "sent": "6 Dec 2026",
        "receipt": [
         "CG-PK31A-INN-UNI-WIR-ARC-00219-00.pdf"
-       ]
+       ],
+       "others": []
       },
       {
        "name": "Unii-CG-PK31A-INN-UNI-WIR-ARC-00220-00-Reply.pdf",
@@ -390,7 +376,8 @@
        "sent": "6 Dec 2026",
        "receipt": [
         "CG-PK31A-INN-UNI-WIR-ARC-00220-00.pdf"
-       ]
+       ],
+       "others": []
       },
       {
        "name": "Unii-CG-PK31A-INN-UNI-WIR-ARC-00221-00-Reply.pdf",
@@ -400,7 +387,8 @@
        "sent": "6 Dec 2026",
        "receipt": [
         "CG-PK31A-INN-UNI-WIR-ARC-00221-00.pdf"
-       ]
+       ],
+       "others": []
       }
      ]
     },
@@ -419,7 +407,8 @@
        "sent": "6 Dec 2026",
        "receipt": [
         "CG-PK31A-INN-UNI-WIR-EL-00429-00.pdf"
-       ]
+       ],
+       "others": []
       },
       {
        "name": "Unii-CG-PK31A-INN-UNI-WIR-EL-00430-00-reply.pdf",
@@ -429,7 +418,8 @@
        "sent": "6 Dec 2026",
        "receipt": [
         "CG-PK31A-INN-UNI-WIR-EL-00430-00.pdf"
-       ]
+       ],
+       "others": []
       },
       {
        "name": "Unii-CG-PK31A-INN-UNI-WIR-EL-00431-00-reply.pdf",
@@ -439,7 +429,8 @@
        "sent": "6 Dec 2026",
        "receipt": [
         "CG-PK31A-INN-UNI-WIR-EL-00431-00.pdf"
-       ]
+       ],
+       "others": []
       },
       {
        "name": "Unii-CG-PK31A-INN-UNI-WIR-EL-00432-00-reply.pdf",
@@ -449,7 +440,8 @@
        "sent": "6 Dec 2026",
        "receipt": [
         "CG-PK31A-INN-UNI-WIR-EL-00432-00.pdf"
-       ]
+       ],
+       "others": []
       },
       {
        "name": "Unii-CG-PK31A-INN-UNI-WIR-EL-00433-00-reply.pdf",
@@ -459,7 +451,8 @@
        "sent": "6 Dec 2026",
        "receipt": [
         "CG-PK31A-INN-UNI-WIR-EL-00433-00.pdf"
-       ]
+       ],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-EL-00434-00.pdf",
@@ -467,7 +460,8 @@
        "link": "https://drive.google.com/file/d/1YycaqBTetFr2cA18oaGaT_rQozn5K20c/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-EL-00435-00.pdf",
@@ -475,7 +469,8 @@
        "link": "https://drive.google.com/file/d/1sJHFfQXgQCUlwImvmbUSHcT8ldVwEwUM/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-EL-00436-00.pdf",
@@ -483,7 +478,8 @@
        "link": "https://drive.google.com/file/d/13xnxJTb6CKB58FmNzZbK8Jpw4ShKOqiB/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-EL-00437-00.pdf",
@@ -491,7 +487,8 @@
        "link": "https://drive.google.com/file/d/1kVNZrkAL0jC8xDZGwUs61OwlxafKpRcf/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-EL-00438-00.pdf",
@@ -499,7 +496,8 @@
        "link": "https://drive.google.com/file/d/1kA8w-rDvHpd61OQvAqLoarxvax00KrDq/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-EL-00439-00.pdf",
@@ -507,7 +505,8 @@
        "link": "https://drive.google.com/file/d/1J_psyiWl5SF6gDcIBDcwVitKP80kmRcL/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-EL-00440-00.pdf",
@@ -515,7 +514,8 @@
        "link": "https://drive.google.com/file/d/1pd9HA2iE502aiNFt5p04-CHycTaHkQjD/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-EL-00441-00.pdf",
@@ -523,7 +523,8 @@
        "link": "https://drive.google.com/file/d/1kXZWrS1HU4GqpkjUNsKVql_75P2MrXn1/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-EL-00442-00.pdf",
@@ -531,7 +532,8 @@
        "link": "https://drive.google.com/file/d/1JZyhyx-SWYRA8eMT7el_R6bKjtWgHfn2/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-EL-00443-00.pdf",
@@ -539,7 +541,8 @@
        "link": "https://drive.google.com/file/d/1qIWoYHlSSORHEWIQzFk9i9qdpPhBy7Ux/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       }
      ]
     },
@@ -556,7 +559,8 @@
        "link": "https://drive.google.com/file/d/1b-rJQbLPdYweTtbVJhHHg7iHQe8I50hw/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       }
      ]
     },
@@ -573,7 +577,8 @@
        "link": "https://drive.google.com/file/d/1kQlnGMVEyhNs0wS0GwkjN0cfHDlWZu2U/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-ST-01034-00.pdf",
@@ -581,7 +586,8 @@
        "link": "https://drive.google.com/file/d/15QZSB0KHY6VUlrsZsXsXykmMEToL7j9t/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-ST-01035-00.pdf",
@@ -589,7 +595,8 @@
        "link": "https://drive.google.com/file/d/1uqDycy-eW7_QSa3kDjIDKCmpl3wqfLZQ/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-ST-01039-00.pdf",
@@ -597,7 +604,8 @@
        "link": "https://drive.google.com/file/d/1dxXPNIwyTpVSGbhvijL-9gceHc_6qpNt/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-ST-01040-00.pdf",
@@ -605,7 +613,8 @@
        "link": "https://drive.google.com/file/d/1SQ1hEXKaUtNuAjJWl8UGLGomdXKkqr1N/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       }
      ]
     },
@@ -622,7 +631,8 @@
        "link": "https://drive.google.com/file/d/1p2NlpE5At7rj7W63Gwdtnv65uQV0lerm/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-SU-00464-00.pdf",
@@ -630,7 +640,8 @@
        "link": "https://drive.google.com/file/d/1xRk6tOA0--dTX1VrGXN7JO0QI69uEWBe/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-SU-00465-00.pdf",
@@ -638,7 +649,8 @@
        "link": "https://drive.google.com/file/d/1-J2KUqMJe0nu-p6AyCgVih-BMcDEKMh_/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-SU-00466-00.pdf",
@@ -646,7 +658,8 @@
        "link": "https://drive.google.com/file/d/1kM645bvPQ7p86w_heOUto9WYEw3P_bh5/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       },
       {
        "name": "CG-PK31A-INN-UNI-WIR-SU-00467-00.pdf",
@@ -654,7 +667,8 @@
        "link": "https://drive.google.com/file/d/1v7ZIIkmKy1t_mIlDSnFsq6tdjTF-A9Jq/view?usp=drivesdk",
        "received": "6 Dec 2026",
        "sent": "—",
-       "receipt": []
+       "receipt": [],
+       "others": []
       }
      ]
     }
@@ -664,7 +678,7 @@
  "totals": {
   "files": 71,
   "spreadsheets_excluded": 3,
-  "links_shown": 56,
+  "links_shown": 50,
   "folders": 66
  }
 }

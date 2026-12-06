@@ -201,10 +201,16 @@ def build_model(files, folder_paths):
             # one sent file (UNII-prefixed) plus its receipt file(s): one card, one link
             sent = sent_files[0]
             receipts = sorted(i["name"] for i in items if i is not sent)
-            chosen = [(sent, sent["created"], receipts)]
+            chosen = [(sent, sent["created"], receipts, [])]
+        elif len(items) >= 2:
+            # same base name in the same folder (e.g. a PDF and a ZIP): one card.
+            # Link the PDF if there is one, otherwise the first file; the rest are plain text.
+            link_item = min(items, key=lambda i: (not i["name"].lower().endswith(".pdf"), i["name"]))
+            others = sorted(i["name"] for i in items if i is not link_item)
+            chosen = [(link_item, None, [], others)]
         else:
-            chosen = [(i, None, []) for i in items]
-        for item, sent_src, receipts in chosen:
+            chosen = [(i, None, [], []) for i in items]
+        for item, sent_src, receipts, others in chosen:
             shown.setdefault((tab, key), []).append({
                 "name": item["name"],
                 "folder": "/".join(item["path"][2:]),
@@ -212,6 +218,7 @@ def build_model(files, folder_paths):
                 "received": fmt_date(item["created"]),
                 "sent": fmt_date(sent_src) if sent_src else "—",
                 "receipt": receipts,
+                "others": others,
                 "_base": _base,
                 "_count": len(items),
             })
@@ -325,6 +332,7 @@ def render_page(model, generated_text, logo_b64):
                     f'<li class="file"><a href="{esc(it["link"])}" target="_blank" rel="noopener">{esc(it["name"])}</a>'
                     + (f'<p class="where">{esc(it["folder"])}</p>' if it["folder"] else '') +
                     (f'<p class="where">Receipt: {esc(", ".join(it["receipt"]))}</p>' if it.get("receipt") else '') +
+                    (f'<p class="where">Other files: {esc(", ".join(it["others"]))}</p>' if it.get("others") else '') +
                     f'<dl class="dates"><div><dt>Received</dt><dd>{esc(it["received"])}</dd></div>'
                     f'<div><dt>Sent</dt><dd>{esc(it["sent"])}</dd></div></dl></li>'
                     for it in s["items"])
