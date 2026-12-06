@@ -27,6 +27,9 @@ API = "https://www.googleapis.com/drive/v3/files"
 LOGO = os.path.join(HERE, "assets", "logo.jpg")
 INDEX_OUT = os.path.join(HERE, "index.html")
 DATA_OUT = os.path.join(HERE, "data.json")
+# Titles from the document register sheet, made by sheet_titles.py (not in git).
+SHEET_TITLES = os.path.join(HERE, "sheet_titles.json")
+TITLE_TYPES = {"DOC", "MAR", "SHD", "RFA", "ASB"}
 
 FOLDER_MIME = "application/vnd.google-apps.folder"
 SHORTCUT_MIME = "application/vnd.google-apps.shortcut"
@@ -185,7 +188,19 @@ def disc_of(key):
     return key[0] if key and key[0] in DISC_ORDER else ""
 
 
-def build_model(files, folder_paths):
+def load_sheet_titles():
+    """{reference: title} for the sheet types only. Raises ScanError if missing or unreadable."""
+    try:
+        with open(SHEET_TITLES, encoding="utf-8") as fh:
+            data = json.load(fh)
+        raw = data["titles"]
+    except (OSError, ValueError, KeyError):
+        raise ScanError("the sheet titles file is missing or unreadable (run sheet_titles.py first)")
+    return {ref: v["title"] for ref, v in raw.items()
+            if v.get("type") in TITLE_TYPES and v.get("title")}
+
+
+def build_model(files, folder_paths, sheet_titles):
     excluded = sum(1 for f in files if f["spreadsheet"])
     kept = [f for f in files if not f["spreadsheet"]]
 
@@ -234,9 +249,15 @@ def build_model(files, folder_paths):
         for item, title, label, title_files, others in cards:
             # The date is the card file's own creation date: the UNII reply for a
             # reply pair, the PDF for a PDF+ZIP card, or the file itself.
+            # A card whose reference is on the sheet (DOC, MAR, SHD, RFA, ASB) shows the
+            # sheet's title, and the reference is shown under it.
+            ref = base_name(item["name"])
+            sheet_title = sheet_titles.get(ref, "")
             shown.setdefault((code, key), []).append({
                 "name": item["name"],
-                "title": title,
+                "title": sheet_title or title,
+                "sheet_title": sheet_title,
+                "ref": ref if sheet_title else "",
                 "link_label": label,
                 "folder": "/".join(item["path"][2:]),
                 "link": item["link"],
@@ -268,15 +289,20 @@ def build_model(files, folder_paths):
                                  "files": n_files, "items": items})
         links = sum(len(s["items"]) for s in sections)
         total_links += links
+        tab_items = [it for s in sections for it in s["items"]]
+        titled = sum(1 for it in tab_items if it["sheet_title"])
         tabs.append({
             "id": f"t{i}",
             "code": disp,
             "label": TYPE_LABELS.get(disp, disp),
             "files": tab_files,
             "links": links,
+            "titled": titled,
+            "untitled": len(tab_items) - titled,
             "sections": sections,
         })
     all_items = [it for t in tabs for s in t["sections"] for it in s["items"]]
+    titled_total = sum(1 for it in all_items if it["sheet_title"])
     return {
         "tabs": tabs,
         "totals": {
@@ -284,6 +310,8 @@ def build_model(files, folder_paths):
             "spreadsheets_excluded": excluded,
             "links_shown": total_links,
             "cards": len(all_items),
+            "titled_cards": titled_total,
+            "untitled_cards": len(all_items) - titled_total,
             "files_on_cards": sum(1 + len(it["title_files"]) + len(it["others"]) for it in all_items),
             "folders": len(folder_paths),
             "other_codes": other_codes,
@@ -431,8 +459,9 @@ def render_page(model, generated_text, logo_b64):
                     f'<li class="file" data-card data-disc="{esc(it["discipline"])}" '
                     f'data-search="{esc(" ".join([it["title"], it["name"], it["folder"], s["label"], *it["title_files"], *it["others"]]).lower())}">'
                     f'<h3 class="card-title">{esc(it["title"])}</h3>'
+                    + (f'<p class="where">{esc(it["ref"])}</p>' if it["ref"] else '') +
                     f'<a href="{esc(it["link"])}" target="_blank" rel="noopener">{esc(it["link_label"])}</a>'
-                    + (f'<p class="where">{esc(it["name"])}</p>' if it["name"] != it["title"] else '') +
+                    + (f'<p class="where">{esc(it["name"])}</p>' if it["name"] != it["title"] and not it["ref"] else '') +
                     (f'<p class="where">{esc(it["folder"])}</p>' if it["folder"] else '') +
                     (f'<p class="where">Title file: {esc(", ".join(it["title_files"]))}</p>' if it["title_files"] else '') +
                     (f'<p class="where">Other files: {esc(", ".join(it["others"]))}</p>' if it["others"] else '') +
@@ -506,11 +535,12 @@ def write_atomic(path, text):
 def main():
     now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     try:
+        sheet_titles = load_sheet_titles()
         files, folder_paths = scan()
     except ScanError as e:
         print(f"Refresh stopped, existing dashboard kept: {e}", file=sys.stderr)
         return 1
-    model = build_model(files, folder_paths)
+    model = build_model(files, folder_paths, sheet_titles)
     generated_text = now.strftime("%Y-%m-%d %H:%M UTC")
 
     logo_b64 = ""
@@ -533,6 +563,7 @@ def main():
           f"{tot['spreadsheets_excluded']} spreadsheet files left out, "
           f"{tot['cards']} cards, {tot['links_shown']} links shown, "
           f"{tot['files_on_cards']} files on cards, {tot['folders']} folders. "
+          f"Titled cards: {tot['titled_cards']}, untitled: {tot['untitled_cards']}. "
           f"Other codes: {', '.join(tot['other_codes']) or 'none'}. Per tab: {per_tab}.")
     return 0
 
