@@ -195,32 +195,35 @@ def build_model(files, folder_paths):
         groups.setdefault((tab, key, tuple(f["path"]), base_name(f["name"])), []).append(f)
 
     shown = {}  # (tab, key) -> list of item dicts
-    for (tab, key, _full, _base), items in groups.items():
-        sent_files = [i for i in items if is_unii(i["name"])]
-        if len(items) >= 2 and len(sent_files) == 1:
-            # one sent file (UNII-prefixed) plus its receipt file(s): one card, one link
-            sent = sent_files[0]
-            receipts = sorted(i["name"] for i in items if i is not sent)
-            chosen = [(sent, sent["created"], receipts, [])]
+    for (tab, key, _full, base), items in groups.items():
+        reply_files = [i for i in items if is_unii(i["name"])]
+        if len(items) >= 2 and len(reply_files) == 1:
+            # The UNII-prefixed file is the reply and holds the one link. The other
+            # file(s) with the same base name are the title file(s): plain text only.
+            reply = reply_files[0]
+            title_files = sorted(i["name"] for i in items if i is not reply)
+            cards = [(reply, base, "Reply", reply["created"], title_files, [])]
         elif len(items) >= 2:
             # same base name in the same folder (e.g. a PDF and a ZIP): one card.
             # Link the PDF if there is one, otherwise the first file; the rest are plain text.
             link_item = min(items, key=lambda i: (not i["name"].lower().endswith(".pdf"), i["name"]))
             others = sorted(i["name"] for i in items if i is not link_item)
-            chosen = [(link_item, None, [], others)]
+            cards = [(link_item, base, "Open file", None, [], others)]
         else:
-            chosen = [(i, None, [], []) for i in items]
-        for item, sent_src, receipts, others in chosen:
+            # a file with no partner keeps its own card, with its own name as the title
+            only = items[0]
+            cards = [(only, only["name"], "Open file", None, [], [])]
+        for item, title, label, sent_src, title_files, others in cards:
             shown.setdefault((tab, key), []).append({
                 "name": item["name"],
+                "title": title,
+                "link_label": label,
                 "folder": "/".join(item["path"][2:]),
                 "link": item["link"],
                 "received": fmt_date(item["created"]),
                 "sent": fmt_date(sent_src) if sent_src else "—",
-                "receipt": receipts,
+                "title_files": title_files,
                 "others": others,
-                "_base": _base,
-                "_count": len(items),
             })
 
     file_counts = collections.Counter(
@@ -289,6 +292,7 @@ h1 { margin: 14px 0 0; font-size: 2rem; line-height: 1.05; font-weight: 700; let
 .files { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr; gap: 10px; }
 .file { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 0; }
 .file a { display: block; color: var(--link); font-weight: 600; font-size: .95rem; line-height: 1.4; overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 3px; }
+.card-title { margin: 0 0 6px; font-size: 1rem; line-height: 1.35; font-weight: 700; overflow-wrap: anywhere; }
 .file a:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; border-radius: 4px; }
 .dates { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 0; }
 .dates div { min-width: 0; }
@@ -329,9 +333,11 @@ def render_page(model, generated_text, logo_b64):
         for s in t["sections"]:
             if s["items"]:
                 cards = "".join(
-                    f'<li class="file"><a href="{esc(it["link"])}" target="_blank" rel="noopener">{esc(it["name"])}</a>'
-                    + (f'<p class="where">{esc(it["folder"])}</p>' if it["folder"] else '') +
-                    (f'<p class="where">Receipt: {esc(", ".join(it["receipt"]))}</p>' if it.get("receipt") else '') +
+                    f'<li class="file"><h3 class="card-title">{esc(it["title"])}</h3>'
+                    f'<a href="{esc(it["link"])}" target="_blank" rel="noopener">{esc(it["link_label"])}</a>'
+                    + (f'<p class="where">{esc(it["name"])}</p>' if it["name"] != it["title"] else '') +
+                    (f'<p class="where">{esc(it["folder"])}</p>' if it["folder"] else '') +
+                    (f'<p class="where">Title file: {esc(", ".join(it["title_files"]))}</p>' if it.get("title_files") else '') +
                     (f'<p class="where">Other files: {esc(", ".join(it["others"]))}</p>' if it.get("others") else '') +
                     f'<dl class="dates"><div><dt>Received</dt><dd>{esc(it["received"])}</dd></div>'
                     f'<div><dt>Sent</dt><dd>{esc(it["sent"])}</dd></div></dl></li>'
