@@ -141,11 +141,19 @@ def scan():
     return files, folder_paths
 
 
+UNII_PREFIX = re.compile(r"^unii-", re.IGNORECASE)
+REPLY_SUFFIX = re.compile(r"-reply$", re.IGNORECASE)
+
+
+def is_unii(name):
+    return bool(UNII_PREFIX.match(name))
+
+
 def base_name(name):
+    """File name without the extension, the leading Unii- and the trailing -Reply."""
     stem = name.rsplit(".", 1)[0]
-    if stem.startswith("UNII-"):
-        stem = stem[5:]
-    return re.sub(r"-\d{2}$", "", stem)
+    stem = UNII_PREFIX.sub("", stem, count=1)
+    return REPLY_SUFFIX.sub("", stem, count=1)
 
 
 def fmt_date(iso):
@@ -188,18 +196,22 @@ def build_model(files, folder_paths):
 
     shown = {}  # (tab, key) -> list of item dicts
     for (tab, key, _full, _base), items in groups.items():
-        unii = [i for i in items if i["name"].startswith("UNII")]
-        if len(items) == 2 and len(unii) == 1:
-            chosen = [(unii[0], unii[0]["created"])]
+        sent_files = [i for i in items if is_unii(i["name"])]
+        if len(items) >= 2 and len(sent_files) == 1:
+            # one sent file (UNII-prefixed) plus its receipt file(s): one card, one link
+            sent = sent_files[0]
+            receipts = sorted(i["name"] for i in items if i is not sent)
+            chosen = [(sent, sent["created"], receipts)]
         else:
-            chosen = [(i, None) for i in items]
-        for item, sent_src in chosen:
+            chosen = [(i, None, []) for i in items]
+        for item, sent_src, receipts in chosen:
             shown.setdefault((tab, key), []).append({
                 "name": item["name"],
                 "folder": "/".join(item["path"][2:]),
                 "link": item["link"],
                 "received": fmt_date(item["created"]),
                 "sent": fmt_date(sent_src) if sent_src else "—",
+                "receipt": receipts,
                 "_base": _base,
                 "_count": len(items),
             })
@@ -312,6 +324,7 @@ def render_page(model, generated_text, logo_b64):
                 cards = "".join(
                     f'<li class="file"><a href="{esc(it["link"])}" target="_blank" rel="noopener">{esc(it["name"])}</a>'
                     + (f'<p class="where">{esc(it["folder"])}</p>' if it["folder"] else '') +
+                    (f'<p class="where">Receipt: {esc(", ".join(it["receipt"]))}</p>' if it.get("receipt") else '') +
                     f'<dl class="dates"><div><dt>Received</dt><dd>{esc(it["received"])}</dd></div>'
                     f'<div><dt>Sent</dt><dd>{esc(it["sent"])}</dd></div></dl></li>'
                     for it in s["items"])
