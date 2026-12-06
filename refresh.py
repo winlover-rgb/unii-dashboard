@@ -29,7 +29,8 @@ INDEX_OUT = os.path.join(HERE, "index.html")
 DATA_OUT = os.path.join(HERE, "data.json")
 # Titles from the document register sheet, made by sheet_titles.py (not in git).
 SHEET_TITLES = os.path.join(HERE, "sheet_titles.json")
-TITLE_TYPES = {"DOC", "MAR", "SHD", "RFA", "ASB"}
+TITLE_TYPES = {"DOC", "MAR", "SHD", "RFA", "ASB", "MIR", "WIR", "RFI", "CPR", "SNA", "RFC"}
+SHEET_REF = re.compile(r"CG-PK31A-INN-[A-Z0-9-]*?\d{5}-\d{2}(?!\d)")
 
 FOLDER_MIME = "application/vnd.google-apps.folder"
 SHORTCUT_MIME = "application/vnd.google-apps.shortcut"
@@ -48,7 +49,8 @@ FIELDS = ("nextPageToken,files(id,name,mimeType,parents,createdTime,webViewLink,
 
 # Type buttons, in the order they show on the page. Any other type code found in
 # Drive goes under one "Other" button.
-TYPE_ORDER = ["DOC", "MAR", "WIR", "MIR", "SHD", "RFI", "RFA", "ASB", "LTR", "TRN", "NCR", "JSI"]
+TYPE_ORDER = ["DOC", "MAR", "WIR", "MIR", "SHD", "RFI", "RFA", "ASB", "LTR", "TRN", "NCR", "JSI",
+              "CPR", "SNA", "RFC"]
 OTHER = "Other"
 TYPE_LABELS = {
     "DOC": "Documents",
@@ -188,16 +190,57 @@ def disc_of(key):
     return key[0] if key and key[0] in DISC_ORDER else ""
 
 
+def number_of(ref):
+    """The document number: the reference without its revision suffix."""
+    return ref.rsplit("-", 1)[0]
+
+
 def load_sheet_titles():
-    """{reference: title} for the sheet types only. Raises ScanError if missing or unreadable."""
+    """(exact, by_number) from sheet_titles.json. Raises ScanError if missing or unreadable.
+
+    exact: {reference with revision: entry} for the wanted types.
+    by_number: {document number: entry}, the row with the newest creation date among
+    all revisions of that number.
+    """
     try:
         with open(SHEET_TITLES, encoding="utf-8") as fh:
             data = json.load(fh)
         raw = data["titles"]
     except (OSError, ValueError, KeyError):
         raise ScanError("the sheet titles file is missing or unreadable (run sheet_titles.py first)")
-    return {ref: v["title"] for ref, v in raw.items()
-            if v.get("type") in TITLE_TYPES and v.get("title")}
+    exact = {}
+    for ref, v in raw.items():
+        if v.get("type") in TITLE_TYPES and v.get("title"):
+            exact[ref] = {"ref": ref, "title": v["title"], "created": v.get("created", "")}
+    by_number = {}
+    for ref, e in exact.items():
+        num = number_of(ref)
+        best = by_number.get(num)
+        if best is None or (e["created"], e["ref"]) > (best["created"], best["ref"]):
+            by_number[num] = e
+    return exact, by_number
+
+
+def card_ref(name):
+    """The reference on a card's file name, or '' when there is none."""
+    m = SHEET_REF.search(base_name(name))
+    return m.group(0) if m else ""
+
+
+def find_title(ref, exact, by_number):
+    """(entry, how) for a card reference. how is 'exact', 'revision' or ''.
+
+    An exact reference match comes first. Otherwise the same document number
+    under any revision is used, with the newest creation date.
+    """
+    if not ref:
+        return None, ""
+    if ref in exact:
+        return exact[ref], "exact"
+    hit = by_number.get(number_of(ref))
+    if hit:
+        return hit, "revision"
+    return None, ""
 
 
 def build_model(files, folder_paths, sheet_titles):
@@ -249,15 +292,17 @@ def build_model(files, folder_paths, sheet_titles):
         for item, title, label, title_files, others in cards:
             # The date is the card file's own creation date: the UNII reply for a
             # reply pair, the PDF for a PDF+ZIP card, or the file itself.
-            # A card whose reference is on the sheet (DOC, MAR, SHD, RFA, ASB) shows the
-            # sheet's title, and the reference is shown under it.
-            ref = base_name(item["name"])
-            sheet_title = sheet_titles.get(ref, "")
+            # A card whose reference is on the sheet shows the sheet's title, and the
+            # sheet's reference number is shown under it. The revision is ignored when
+            # the exact reference is not on the sheet.
+            hit, how = find_title(card_ref(item["name"]), *sheet_titles)
+            sheet_title = hit["title"] if hit else ""
             shown.setdefault((code, key), []).append({
                 "name": item["name"],
                 "title": sheet_title or title,
                 "sheet_title": sheet_title,
-                "ref": ref if sheet_title else "",
+                "ref": hit["ref"] if hit else "",
+                "match": how,
                 "link_label": label,
                 "folder": "/".join(item["path"][2:]),
                 "link": item["link"],
@@ -303,6 +348,7 @@ def build_model(files, folder_paths, sheet_titles):
         })
     all_items = [it for t in tabs for s in t["sections"] for it in s["items"]]
     titled_total = sum(1 for it in all_items if it["sheet_title"])
+    titled_exact = sum(1 for it in all_items if it["match"] == "exact")
     return {
         "tabs": tabs,
         "totals": {
@@ -311,6 +357,8 @@ def build_model(files, folder_paths, sheet_titles):
             "links_shown": total_links,
             "cards": len(all_items),
             "titled_cards": titled_total,
+            "titled_exact": titled_exact,
+            "titled_by_revision": titled_total - titled_exact,
             "untitled_cards": len(all_items) - titled_total,
             "files_on_cards": sum(1 + len(it["title_files"]) + len(it["others"]) for it in all_items),
             "folders": len(folder_paths),
@@ -457,7 +505,7 @@ def render_page(model, generated_text, logo_b64):
             if s["items"]:
                 cards = "".join(
                     f'<li class="file" data-card data-disc="{esc(it["discipline"])}" '
-                    f'data-search="{esc(" ".join([it["title"], it["name"], it["folder"], s["label"], *it["title_files"], *it["others"]]).lower())}">'
+                    f'data-search="{esc(" ".join([it["title"], it["ref"], it["name"], it["folder"], s["label"], *it["title_files"], *it["others"]]).lower())}">'
                     f'<h3 class="card-title">{esc(it["title"])}</h3>'
                     + (f'<p class="where">{esc(it["ref"])}</p>' if it["ref"] else '') +
                     f'<a href="{esc(it["link"])}" target="_blank" rel="noopener">{esc(it["link_label"])}</a>'
@@ -559,11 +607,14 @@ def main():
 
     tot = model["totals"]
     per_tab = ", ".join(f'{t["code"]} {t["files"]}' for t in model["tabs"])
+    per_type = ", ".join(f'{t["code"]} {t["links"]} cards, {t["titled"]} titled' for t in model["tabs"] if t["links"])
     print(f"Scan done at {generated_text}: {tot['files']} files, "
           f"{tot['spreadsheets_excluded']} spreadsheet files left out, "
           f"{tot['cards']} cards, {tot['links_shown']} links shown, "
           f"{tot['files_on_cards']} files on cards, {tot['folders']} folders. "
-          f"Titled cards: {tot['titled_cards']}, untitled: {tot['untitled_cards']}. "
+          f"Titled cards: {tot['titled_cards']} ({tot['titled_exact']} exact, "
+          f"{tot['titled_by_revision']} ignoring revision), untitled: {tot['untitled_cards']}. "
+          f"Per type with cards: {per_type or 'none'}. "
           f"Other codes: {', '.join(tot['other_codes']) or 'none'}. Per tab: {per_tab}.")
     return 0
 
