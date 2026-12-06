@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Refresh the CAIRO GATE dashboard from the full archive folder on Drive.
+"""Refresh the CAIRO GATE board from the full archive folder on Drive.
 
 Run with:  python3 -I refresh.py
+Or, with no Drive calls, from a saved archive list (same format as scan() returns):
+           python3 -I refresh.py --saved-scan PATH
 
 Scans the whole archive folder tree (read only, parallel list calls), leaves out
 spreadsheet files and trashed items, and writes index.html (the page shell) and
-data.json (the cards) next to this file. The page loads data.json and shows the
-cards in batches. If the scan fails, the existing files are kept as they are.
+data.json (one row per file, or per reply and title pair) next to this file. The page
+loads data.json and shows the rows in one table, in batches. If the scan fails, the
+existing files are kept as they are.
 """
+import argparse
 import base64
 import collections
 import concurrent.futures
@@ -52,7 +56,7 @@ SHEET_EXT = (".xls", ".xlsx", ".xlsm", ".xlsb", ".ods", ".csv")
 FIELDS = ("nextPageToken,files(id,name,mimeType,parents,createdTime,"
           "shortcutDetails,trashed)")
 
-# Type buttons, in the order they show on the page. A card's type is the type code in its
+# Type buttons, in the order they show on the page. A row's type is the type code in its
 # reference number when it has one, else the type of its top folder, else "Other".
 TYPE_ORDER = ["DOC", "MAR", "WIR", "MIR", "SHD", "RFI", "RFA", "ASB", "LTR", "TRN", "NCR", "JSI",
               "CPR", "SNA", "RFC"]
@@ -100,9 +104,9 @@ DISC = {"STR": "Structural", "ARC": "Architectural", "ELEC": "Electrical", "MEC"
 DISC_BY_CODE = {"ARC": "ARC", "ELE": "ELEC", "ELEC": "ELEC", "MEC": "MEC", "ME": "MEC",
                 "SU": "SUR", "SUR": "SUR", "ST": "STR", "STR": "STR"}
 
-# Field order of one card in data.json "cards" (kept short to keep the file small).
-CARD_FIELDS = ["title", "code", "match", "name", "folder", "file_id", "label", "date", "disc",
-               "title_files", "others"]
+# Field order of one row in data.json "rows" (kept short to keep the file small).
+ROW_FIELDS = ["code", "title", "type", "disc", "received", "sent", "folder", "name", "file_id",
+              "kind", "others"]
 
 
 class ScanError(Exception):
@@ -209,6 +213,26 @@ def scan():
     return files, folder_paths
 
 
+def load_saved_scan(path):
+    """(files, folder_paths, read_time) from a saved archive list. No Drive calls.
+
+    The file has the same records scan() returns: "files" and "folders" lists. read_time is
+    the time the list was saved, in seconds since 1970 (used as the board's last-updated time).
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        files = data["files"]
+        for f in files:
+            f["path"] = tuple(f["path"])
+        folder_paths = [tuple(p) for p in data["folders"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ScanError("the saved archive list is missing or unreadable")
+    if not files:
+        raise ScanError("the saved archive list has no files")
+    return files, folder_paths, os.path.getmtime(path)
+
+
 UNII_PREFIX = re.compile(r"^unii-", re.IGNORECASE)
 REPLY_SUFFIX = re.compile(r"-reply$", re.IGNORECASE)
 
@@ -226,11 +250,11 @@ def base_name(name):
 
 def fmt_date(iso):
     if not iso:
-        return "—"
+        return ""
     try:
         d = datetime.date.fromisoformat(iso[:10])
     except ValueError:
-        return "—"
+        return ""
     return f"{d.day} {d.strftime('%b %Y')}"
 
 
@@ -267,13 +291,13 @@ def number_of(ref):
 
 
 def card_ref(name):
-    """The reference on a card's file name, or '' when there is none."""
+    """The reference on a file's name, or '' when there is none."""
     m = SHEET_REF.search(base_name(name))
     return m.group(0) if m else ""
 
 
 def find_title(ref, exact, by_number):
-    """(entry, how) for a card reference. how is 'exact', 'revision' or ''.
+    """(entry, how) for a row's reference. how is 'exact', 'revision' or ''.
 
     An exact reference match comes first. Otherwise the same document number
     under any revision is used, with the newest creation date.
@@ -289,7 +313,7 @@ def find_title(ref, exact, by_number):
 
 
 def type_of(ref, folder):
-    """Type code of a card: from its reference number, else its top folder, else Other."""
+    """Type code of a row: from its reference number, else its top folder, else Other."""
     parts = ref.split("-") if ref else []
     if len(parts) > 4 and parts[4] in TYPE_ORDER:
         return parts[4]
@@ -299,7 +323,7 @@ def type_of(ref, folder):
 
 
 def disc_of(ref, folder):
-    """Discipline code of a card: from its reference number, else from its folder names, else ''."""
+    """Discipline code of a row: from its reference number, else from its folder names, else ''."""
     parts = ref.split("-") if ref else []
     for seg in (parts[5:6] + parts[3:4]):
         if seg in DISC_BY_CODE:
@@ -327,6 +351,11 @@ class FolderTable:
 
 
 def build_model(files, folder_paths, sheet_titles):
+    """Pairs the files into rows and matches each row to the sheet titles.
+
+    One row is one plain file, one reply with its title file(s), or one same-name group
+    (for example a PDF and a ZIP) in the same folder.
+    """
     exact, by_number, sheet_summary = sheet_titles
     excluded = sum(1 for f in files if f["spreadsheet"])
     kept = [f for f in files if not f["spreadsheet"]]
@@ -336,128 +365,127 @@ def build_model(files, folder_paths, sheet_titles):
     for f in kept:
         groups.setdefault((tuple(f["path"]), base_name(f["name"])), []).append(f)
 
-    picked = []  # (item, title, label, title_files, others)
+    # (link file, title, is a reply, other files, received file)
+    picked = []
     for (_path, base), items in groups.items():
         reply_files = [i for i in items if is_unii(i["name"])]
         if len(items) >= 2 and len(reply_files) == 1:
-            # The UNII-prefixed file is the reply and holds the one link. The other
-            # file(s) with the same base name are the title file(s): plain text only.
+            # The UNII-prefixed file is the reply and holds the first link. The other
+            # file(s) with the same base name are the title file(s), plain text only at the
+            # top; Received is the oldest title file, Sent is the reply.
             reply = reply_files[0]
-            title_items = [i for i in items if i is not reply]
-            picked.append((reply, base, "Reply", sorted(i["name"] for i in title_items), []))
+            title_items = sorted((i for i in items if i is not reply), key=lambda i: i["name"])
+            received = min(title_items, key=lambda i: (i["created"], i["name"]))
+            picked.append((reply, base, True, title_items, received))
         elif len(items) >= 2:
-            # same base name in the same folder (e.g. a PDF and a ZIP): one card.
-            # Link the PDF if there is one, otherwise the first file; the rest are plain text.
+            # same base name in the same folder (e.g. a PDF and a ZIP): one row.
+            # Link the PDF if there is one, otherwise the first file; the rest follow.
             link_item = min(items, key=lambda i: (not i["name"].lower().endswith(".pdf"), i["name"]))
-            others = sorted(i["name"] for i in items if i is not link_item)
-            picked.append((link_item, base, "Open file", [], others))
+            others = sorted((i for i in items if i is not link_item), key=lambda i: i["name"])
+            picked.append((link_item, base, False, others, link_item))
         else:
-            # a file with no partner keeps its own card, with its own name as the title
+            # a file with no partner keeps its own row, with its own name as the title
             only = items[0]
-            picked.append((only, only["name"], "Open file", [], []))
+            picked.append((only, only["name"], False, [], only))
 
-    cards = []
-    for item, title, label, title_files, others in picked:
-        path = tuple(item["path"])
-        ref_in_name = card_ref(item["name"])
-        # A card whose reference is on the sheet shows the sheet's title and the sheet's
+    rows = []
+    for link, title, is_reply, others, received in picked:
+        path = tuple(link["path"])
+        ref_in_name = card_ref(link["name"])
+        # A row whose reference is on the sheet shows the sheet's title and the sheet's
         # reference. The revision is ignored when the exact reference is not on the sheet.
         hit, how = find_title(ref_in_name, exact, by_number)
         code = hit["ref"] if hit else ref_in_name
-        cards.append({
+        rows.append({
             "path": path,
-            "name": item["name"],
-            "file_id": item["id"],
+            "name": link["name"],
+            "file_id": link["id"],
             "title": hit["title"] if hit else title,
             "sheet_title": hit["title"] if hit else "",
             "code": code,
             "match": how,
-            "label": label,
-            "date": fmt_date(item["created"]),
+            "reply": is_reply,
+            "received": fmt_date(received["created"]),
+            "sent": fmt_date(link["created"]) if is_reply else "",
             "type": type_of(code, path),
             "disc": disc_of(code, path[1:2]),
-            "title_files": title_files,
-            "others": others,
+            "others": [(o["name"], o["id"]) for o in others],
         })
+    rows.sort(key=lambda r: (r["path"], r["name"]))
 
     by_type = {}
-    for c in cards:
-        by_type.setdefault(c["type"], []).append(c)
-    for code in by_type:
-        by_type[code].sort(key=lambda c: (c["path"], c["name"]))
+    for r in rows:
+        by_type.setdefault(r["type"], []).append(r)
 
-    code_counts = collections.Counter(c["code"] for c in cards if c["code"])
+    code_counts = collections.Counter(r["code"] for r in rows if r["code"])
     shared_codes = sum(1 for n in code_counts.values() if n > 1)
-    shared_cards = sum(n for n in code_counts.values() if n > 1)
+    shared_rows = sum(n for n in code_counts.values() if n > 1)
 
     types = []
     for code in TYPE_ORDER + [OTHER]:
         items = by_type.get(code, [])
-        titled = sum(1 for c in items if c["sheet_title"])
+        titled = sum(1 for r in items if r["sheet_title"])
         types.append({
             "code": code,
             "label": TYPE_LABELS.get(code, code),
-            "files": sum(1 + len(c["title_files"]) + len(c["others"]) for c in items),
-            "cards": len(items),
+            "files": sum(1 + len(r["others"]) for r in items),
+            "rows": len(items),
             "titled": titled,
             "untitled": len(items) - titled,
         })
-    all_cards = cards
-    titled_total = sum(1 for c in all_cards if c["sheet_title"])
-    titled_exact = sum(1 for c in all_cards if c["match"] == "exact")
+    titled_total = sum(1 for r in rows if r["sheet_title"])
+    titled_exact = sum(1 for r in rows if r["match"] == "exact")
     totals = {
         "files": len(kept),
         "spreadsheets_excluded": excluded,
         "folders": len(folder_paths),
-        "cards": len(all_cards),
-        "links": len(all_cards),
-        "titled_cards": titled_total,
+        "rows": len(rows),
+        "reply_rows": sum(1 for r in rows if r["reply"]),
+        "files_on_rows": sum(1 + len(r["others"]) for r in rows),
+        "titled_rows": titled_total,
         "titled_exact": titled_exact,
         "titled_by_revision": titled_total - titled_exact,
-        "untitled_cards": len(all_cards) - titled_total,
-        "cards_with_code": sum(1 for c in all_cards if c["code"]),
-        "files_on_cards": sum(1 + len(c["title_files"]) + len(c["others"]) for c in all_cards),
-        "codes_on_more_than_one_card": shared_codes,
-        "cards_sharing_a_code": shared_cards,
+        "untitled_rows": len(rows) - titled_total,
+        "rows_with_code": sum(1 for r in rows if r["code"]),
+        "codes_on_more_than_one_row": shared_codes,
+        "rows_sharing_a_code": shared_rows,
         "sheet_duplicated_references": sheet_summary.get("duplicated_references", 0),
         "sheet_conflicting_duplicates": len(sheet_summary.get("conflicting_duplicates", [])),
         "sheet_numbers_with_different_titles": len(sheet_summary.get("numbers_with_different_titles", [])),
         "sheet_unusable_reference_cells": sheet_summary.get("unusable_reference_cells", 0),
     }
-    return {"types": types, "by_type": by_type, "totals": totals}
+    return {"types": types, "by_type": by_type, "rows": rows, "totals": totals}
 
 
-def card_row(c, folder_index):
-    """One card as a short list, in CARD_FIELDS order."""
+def row_list(r, folder_index):
+    """One row as a short list, in ROW_FIELDS order."""
     return [
-        c["title"],
-        c["code"],
-        {"exact": "e", "revision": "r"}.get(c["match"], ""),
-        c["name"],
+        r["code"],
+        r["title"],
+        r["type"],
+        r["disc"],
+        r["received"],
+        r["sent"],
         folder_index,
-        c["file_id"],
-        "R" if c["label"] == "Reply" else "O",
-        c["date"],
-        c["disc"],
-        " | ".join(c["title_files"]),
-        " | ".join(c["others"]),
+        r["name"],
+        r["file_id"],
+        "R" if r["reply"] else "O",
+        [[n, i] for n, i in r["others"]],
     ]
 
 
 def build_json(model, generated_at):
     folder_index = FolderTable()
-    cards = {}
-    for code, items in model["by_type"].items():
-        cards[code] = [card_row(c, folder_index.get(c["path"])) for c in items]
+    rows = [row_list(r, folder_index.get(r["path"])) for r in model["rows"]]
     return {
         "title": "CAIRO GATE DASHBOARD",
         "archive_url": ARCHIVE_URL,
         "generated_at": generated_at,
         "totals": model["totals"],
-        "card_fields": CARD_FIELDS,
+        "row_fields": ROW_FIELDS,
         "types": model["types"],
         "folders": folder_index.rows,
-        "cards": cards,
+        "rows": rows,
     }
 
 
@@ -483,57 +511,69 @@ h1 { margin: 14px 0 0; font-size: 2rem; line-height: 1.05; font-weight: 700; let
 .totals { margin: 4px 0 0; color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; }
 .archive { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; margin: 14px 0 0; padding: 10px 16px; max-width: 100%; background: var(--accent); color: var(--on-accent); border: 1px solid var(--accent); border-radius: 8px; font-weight: 700; letter-spacing: .03em; text-decoration: none; }
 .archive:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
-.filters { padding: 12px 16px 14px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.filters { padding: 12px 16px 14px; background: var(--surface); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
 .filter-label { margin: 0 0 6px; color: var(--muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
 .chip { min-height: 44px; min-width: 52px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; font-weight: 700; letter-spacing: .03em; cursor: pointer; user-select: none; }
 .chip[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-.chip:focus-visible, .search input:focus-visible, .more:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.chip:focus-visible, .search input:focus-visible, .more:focus-visible, .board a:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .search input { display: block; width: 100%; min-height: 44px; margin: 0; padding: 10px 12px; font: inherit; font-size: 16px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
 .search input::placeholder { color: var(--muted); }
 .count { margin: 10px 0 0; color: var(--muted); font-size: .9rem; min-height: 1.2em; }
-.panel { padding: 16px 16px 4px; }
-.sec { margin: 0 0 24px; }
-.sec h2 { margin: 0 0 4px; padding-bottom: 6px; border-bottom: 2px solid var(--ink); font-size: 1.25rem; line-height: 1.2; font-weight: 700; overflow-wrap: anywhere; }
-.panel-head { margin: 6px 0 10px; color: var(--muted); font-size: .92rem; }
-.files { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr; gap: 10px; }
-.file { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 0; }
-.file a { display: inline-block; margin-top: 6px; min-height: 44px; line-height: 44px; color: var(--link); font-weight: 600; font-size: .95rem; overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 3px; }
-.file a:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; border-radius: 4px; }
-.card-title { margin: 0 0 4px; font-size: 1rem; line-height: 1.35; font-weight: 700; overflow-wrap: anywhere; }
-.code { margin: 0; font-size: .88rem; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.where { margin: 4px 0 0; color: var(--muted); font-size: .82rem; overflow-wrap: anywhere; }
-.dates { margin: 6px 0 0; font-size: .85rem; color: var(--muted); font-variant-numeric: tabular-nums; }
-.more { display: block; width: 100%; min-height: 44px; margin: 12px 0 0; padding: 10px 16px; background: var(--surface); color: var(--ink); border: 1px solid var(--ink); border-radius: 8px; font: inherit; font-weight: 700; cursor: pointer; }
-.empty { margin: 0; color: var(--muted); }
-.status { margin: 0; padding: 16px; color: var(--muted); }
+main { padding: 16px; }
 .nomatch { margin: 0 0 16px; padding: 14px; background: var(--surface); border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); }
+.status { margin: 0; padding: 16px; color: var(--muted); }
+.tablewrap { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
+.board { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.board th { position: sticky; top: 0; z-index: 1; padding: 10px; background: var(--surface-2); color: var(--ink); text-align: left; font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; white-space: nowrap; border-bottom: 2px solid var(--ink); }
+.board td { padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; text-align: left; overflow-wrap: anywhere; }
+.board .v { display: block; min-width: 0; }
+.board .c-code { min-width: 9rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.board .c-type { font-weight: 700; white-space: nowrap; }
+.board .c-date { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
+.board .c-link { white-space: nowrap; }
+.t-title { display: block; font-weight: 600; }
+.t-where { display: block; margin-top: 2px; color: var(--muted); font-size: .8rem; }
+.links { display: flex; flex-direction: column; align-items: flex-start; }
+.board a { display: inline-flex; align-items: center; min-height: 28px; color: var(--link); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.more { display: block; width: 100%; min-height: 44px; margin: 12px 0 0; padding: 10px 16px; background: var(--surface); color: var(--ink); border: 1px solid var(--ink); border-radius: 8px; font: inherit; font-weight: 700; cursor: pointer; }
 .legend { margin: 8px 16px 32px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: .9rem; }
 .legend p { margin: 0 0 8px; }
-@media (min-width: 640px) {
-  .files { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-@media (min-width: 900px) {
-  .files { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 639px) {
+  main { padding: 12px; }
+  .tablewrap { background: transparent; border: 0; overflow: visible; }
+  .board, .board tbody { display: block; width: 100%; }
+  .board thead { display: none; }
+  .board tr { display: block; margin: 0 0 10px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+  .board td { display: flex; gap: 8px; align-items: flex-start; padding: 5px 0; border: 0; min-width: 0; }
+  .board td::before { content: attr(data-label); flex: 0 0 6.5rem; color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; padding-top: 2px; }
+  .board .c-type, .board .c-link, .board .c-date { white-space: normal; }
+  .board a { min-height: 44px; }
+  .links { align-items: stretch; }
+  .more { min-height: 48px; }
 }
 """
 
-# Shows the cards from data.json in batches of BATCH per type. Card text is set with
-# textContent, never as HTML, because file and folder names are data.
+# Shows the rows from data.json in batches of BATCH, after filtering the whole list. Row text
+# is set with textContent, never as HTML, because file and folder names are data.
 SCRIPT = """
 (function () {
   "use strict";
-  var BATCH = 30;
+  var BATCH = 200;
   var FILE_URL = "https://drive.google.com/file/d/";
+  var EMPTY = "\\u2014";
   var typeBtns = document.querySelectorAll("[data-type-btn]");
   var discBtns = document.querySelectorAll("[data-disc-btn]");
   var box = document.getElementById("q");
   var none = document.getElementById("nomatch");
-  var holder = document.getElementById("sections");
+  var board = document.getElementById("board");
+  var body = document.getElementById("rows");
+  var more = document.getElementById("more");
   var status = document.getElementById("status");
   var countLine = document.getElementById("count");
   var shownType = "All", shownDisc = "All";
-  var paths = [], sections = [];
+  var folders = [], rows = [], hay = [], matches = [];
+  var shown = 0, filtering = false;
 
   function el(tag, cls, s) {
     var e = document.createElement(tag);
@@ -542,108 +582,98 @@ SCRIPT = """
     return e;
   }
 
+  function fmt(n) { return String(n).replace(/\\B(?=(\\d{3})+(?!\\d))/g, ","); }
+
   function pick(btns, attr, value) {
     for (var i = 0; i < btns.length; i++) {
       btns[i].setAttribute("aria-pressed", String(btns[i].getAttribute(attr) === value));
     }
   }
 
-  function cardNode(c) {
-    var li = el("li", "file");
-    li.appendChild(el("h3", "card-title", c[0]));
-    li.appendChild(el("p", "code", "Code: " + (c[1] || "\\u2014")));
-    if (c[2] === "" && c[3] && c[3] !== c[0]) { li.appendChild(el("p", "where", c[3])); }
-    if (c[4] >= 0) { li.appendChild(el("p", "where", paths[c[4]])); }
-    if (c[9]) { li.appendChild(el("p", "where", "Title file: " + c[9])); }
-    if (c[10]) { li.appendChild(el("p", "where", "Other files: " + c[10])); }
-    var a = el("a", "", c[6] === "R" ? "Reply" : "Open file");
-    a.href = FILE_URL + c[5] + "/view";
+  function cell(cls, label, child) {
+    var td = el("td", cls);
+    td.setAttribute("data-label", label);
+    var v = el("span", "v");
+    if (typeof child === "string") { v.textContent = child; } else { v.appendChild(child); }
+    td.appendChild(v);
+    return td;
+  }
+
+  function fileLink(id, label, name) {
+    var a = el("a", "", label);
+    a.href = FILE_URL + encodeURIComponent(id) + "/view";
     a.target = "_blank";
     a.rel = "noopener";
-    li.appendChild(a);
-    li.appendChild(el("p", "dates", "Date: " + c[7]));
-    return li;
+    a.title = name;
+    return a;
   }
 
-  function renderMore(s) {
-    var total = s.matches.length;
-    var end = Math.min(s.limit, total);
-    var frag = document.createDocumentFragment();
-    for (var i = s.rendered; i < end; i++) { frag.appendChild(cardNode(s.matches[i])); }
-    s.ul.appendChild(frag);
-    s.rendered = end;
-    var left = total - end;
-    var line = s.files + " files \\u00b7 " + s.cards + " cards";
-    if (s.filtering) { line += " \\u00b7 " + total + " match"; }
-    if (end < total) { line += " \\u00b7 showing " + end; }
-    s.meta.textContent = line;
-    s.more.hidden = left <= 0;
-    s.more.textContent = "Show " + Math.min(BATCH, left) + " more (" + left + " left)";
-  }
-
-  function buildSections(d) {
-    holder.textContent = "";
-    sections = [];
-    for (var t = 0; t < d.types.length; t++) {
-      var info = d.types[t];
-      var sec = el("section", "sec");
-      sec.appendChild(el("h2", "", info.code + " \\u00b7 " + info.label));
-      var meta = el("p", "panel-head", "");
-      var ul = el("ul", "files");
-      var empty = el("p", "empty", "No files yet");
-      var more = el("button", "more", "");
-      more.type = "button";
-      sec.appendChild(meta);
-      sec.appendChild(ul);
-      sec.appendChild(empty);
-      sec.appendChild(more);
-      holder.appendChild(sec);
-      var cards = (d.cards && d.cards[info.code]) || [];
-      var s = {
-        code: info.code, cards: cards.length, files: info.files, sec: sec, meta: meta, ul: ul,
-        empty: empty, more: more, list: cards, search: [], matches: [], rendered: 0,
-        limit: BATCH, filtering: false
-      };
-      for (var i = 0; i < cards.length; i++) {
-        var c = cards[i];
-        s.search.push((c[0] + " " + c[1] + " " + c[3] + " " + (c[4] >= 0 ? paths[c[4]] : "") + " " +
-                       c[9] + " " + c[10]).toLowerCase());
-      }
-      more.addEventListener("click", (function (sv) {
-        return function () { sv.limit += BATCH; renderMore(sv); };
-      })(s));
-      sections.push(s);
+  function folderPaths(list) {
+    var out = new Array(list.length);
+    for (var f = 0; f < list.length; f++) {
+      out[f] = (list[f][0] >= 0 ? out[list[f][0]] + " / " : "") + list[f][1];
     }
+    return out;
+  }
+
+  function haystack(r) {
+    var s = r[0] + " " + r[1] + " " + r[7] + " " + (r[6] >= 0 ? folders[r[6]] : "");
+    for (var k = 0; k < r[10].length; k++) { s += " " + r[10][k][0]; }
+    return s.toLowerCase();
+  }
+
+  function rowNode(r) {
+    var tr = el("tr");
+    tr.appendChild(cell("c-code", "Code", r[0] || EMPTY));
+    var title = el("span");
+    title.appendChild(el("span", "t-title", r[1]));
+    if (r[6] >= 0) { title.appendChild(el("span", "t-where", folders[r[6]])); }
+    tr.appendChild(cell("c-title", "Title", title));
+    tr.appendChild(cell("c-type", "Type", r[2]));
+    tr.appendChild(cell("c-disc", "Discipline", r[3] || EMPTY));
+    tr.appendChild(cell("c-date", "Received", r[4]));
+    tr.appendChild(cell("c-date", "Sent", r[5]));
+    var isReply = r[9] === "R";
+    var links = el("span", "links");
+    links.appendChild(fileLink(r[8], isReply ? "Reply" : "Open file", r[7]));
+    for (var k = 0; k < r[10].length; k++) {
+      links.appendChild(fileLink(r[10][k][1], isReply ? "Title file" : "Other file", r[10][k][0]));
+    }
+    tr.appendChild(cell("c-link", "Link", links));
+    return tr;
+  }
+
+  function passes(r, h, q) {
+    if (shownType !== "All" && r[2] !== shownType) { return false; }
+    if (shownDisc !== "All" && r[3] !== shownDisc) { return false; }
+    return q === "" || h.indexOf(q) !== -1;
+  }
+
+  function renderMore() {
+    var end = Math.min(shown + BATCH, matches.length);
+    var frag = document.createDocumentFragment();
+    for (var i = shown; i < end; i++) { frag.appendChild(rowNode(rows[matches[i]])); }
+    body.appendChild(frag);
+    shown = end;
+    var left = matches.length - shown;
+    more.hidden = left <= 0;
+    more.textContent = "Show " + fmt(Math.min(BATCH, left)) + " more (" + fmt(left) + " left)";
+    countLine.textContent = filtering
+      ? fmt(matches.length) + " rows match \\u00b7 showing " + fmt(shown)
+      : "Showing " + fmt(shown) + " of " + fmt(rows.length) + " rows";
   }
 
   function apply() {
     var q = box.value.trim().toLowerCase();
-    var filtering = q !== "" || shownDisc !== "All";
-    var matched = 0;
-    for (var k = 0; k < sections.length; k++) {
-      var s = sections[k];
-      var show = shownType === "All" || shownType === s.code;
-      s.sec.hidden = !show;
-      if (!show) { continue; }
-      var m = [];
-      for (var i = 0; i < s.list.length; i++) {
-        var c = s.list[i];
-        if (shownDisc !== "All" && c[8] !== shownDisc) { continue; }
-        if (q !== "" && s.search[i].indexOf(q) === -1) { continue; }
-        m.push(c);
-      }
-      s.matches = m;
-      s.filtering = filtering;
-      s.limit = BATCH;
-      s.rendered = 0;
-      s.ul.textContent = "";
-      s.empty.hidden = s.list.length !== 0 || filtering;
-      s.sec.hidden = filtering && m.length === 0;
-      matched += m.length;
-      renderMore(s);
+    filtering = q !== "" || shownType !== "All" || shownDisc !== "All";
+    matches = [];
+    for (var i = 0; i < rows.length; i++) {
+      if (passes(rows[i], hay[i], q)) { matches.push(i); }
     }
-    none.hidden = !(filtering && matched === 0);
-    countLine.textContent = filtering ? matched + " cards match" : "";
+    body.textContent = "";
+    shown = 0;
+    none.hidden = !(filtering && matches.length === 0);
+    renderMore();
   }
 
   for (var i = 0; i < typeBtns.length; i++) {
@@ -661,28 +691,28 @@ SCRIPT = """
     });
   }
   box.addEventListener("input", apply);
+  more.addEventListener("click", renderMore);
 
   fetch("data.json")
     .then(function (r) { if (!r.ok) { throw new Error("load"); } return r.json(); })
     .then(function (d) {
-      paths = new Array(d.folders.length);
-      for (var f = 0; f < d.folders.length; f++) {
-        var row = d.folders[f];
-        paths[f] = (row[0] >= 0 ? paths[row[0]] + " / " : "") + row[1];
-      }
-      buildSections(d);
+      folders = folderPaths(d.folders);
+      rows = d.rows;
+      hay = new Array(rows.length);
+      for (var n = 0; n < rows.length; n++) { hay[n] = haystack(rows[n]); }
       status.hidden = true;
+      board.hidden = false;
       apply();
     })
     .catch(function () {
-      status.textContent = "The card list could not be loaded. Please try again later.";
+      status.textContent = "The table could not be loaded. Please try again later.";
       status.hidden = false;
     });
 })();
 """
 
 
-def render_page(model_totals, types, generated_text, logo_b64):
+def render_page(totals, generated_text, logo_b64):
     display = TYPE_ORDER + [OTHER]
     type_chips = '<button type="button" class="chip" data-type-btn="All" aria-pressed="true">All</button>' + "".join(
         f'<button type="button" class="chip" data-type-btn="{esc(code)}" aria-pressed="false"'
@@ -692,9 +722,9 @@ def render_page(model_totals, types, generated_text, logo_b64):
         f'<button type="button" class="chip" data-disc-btn="{esc(d)}" aria-pressed="false"'
         f' title="{esc(DISC.get(d, d))}">{esc(d)}</button>'
         for d in DISC_ORDER)
-    t = model_totals
-    totals_text = (f"{t['files']:,} files · {t['folders']:,} folders · {t['cards']:,} cards · "
-                   f"{t['titled_cards']:,} with a sheet title · {t['untitled_cards']:,} without")
+    t = totals
+    totals_text = (f"{t['rows']:,} rows · {t['files']:,} files · {t['folders']:,} folders · "
+                   f"{t['titled_rows']:,} with a sheet title · {t['untitled_rows']:,} without")
     logo = (f'<img class="logo" src="data:image/jpeg;base64,{logo_b64}" width="757" height="132" alt="UNII DESIGN logo">'
             if logo_b64 else "")
     return f'''<!doctype html>
@@ -718,22 +748,31 @@ def render_page(model_totals, types, generated_text, logo_b64):
   <a class="archive" href="{esc(ARCHIVE_URL)}" target="_blank" rel="noopener">Full archive</a>
 </header>
 <section class="filters" aria-label="Filters">
+  <div class="search" role="search">
+    <label class="sr" for="q">Search code, title, file name or folder name</label>
+    <input id="q" type="search" placeholder="Search code, title, file or folder" autocomplete="off" autocapitalize="none" spellcheck="false">
+  </div>
   <p class="filter-label">Type</p>
   <div class="chips" role="group" aria-label="File type">{type_chips}</div>
   <p class="filter-label">Discipline</p>
   <div class="chips" role="group" aria-label="Discipline">{disc_chips}</div>
-  <div class="search" role="search">
-    <label class="sr" for="q">Search titles, codes, file names and folder names</label>
-    <input id="q" type="search" placeholder="Search title, code, file or folder" autocomplete="off" autocapitalize="none" spellcheck="false">
-  </div>
   <p id="count" class="count" aria-live="polite"></p>
 </section>
 <main>
-<p id="nomatch" class="nomatch" hidden>No files match. Try another word, or set the buttons back to All.</p>
-<div id="sections" class="panel"><p id="status" class="status">Loading the cards...</p></div>
+<p id="nomatch" class="nomatch" hidden>No rows match. Try another word, or set the buttons back to All.</p>
+<p id="status" class="status">Loading the table...</p>
+<div id="board" class="tablewrap" hidden>
+<table class="board">
+<caption class="sr">Every file in the archive, one row per file or per reply and title pair</caption>
+<thead><tr><th scope="col">Code</th><th scope="col">Title</th><th scope="col">Type</th><th scope="col">Discipline</th><th scope="col">Received</th><th scope="col">Sent</th><th scope="col">Link</th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+</div>
+<button type="button" id="more" class="more" hidden>Show more</button>
 </main>
-<noscript><p class="status">The card list needs JavaScript to show.</p></noscript>
+<noscript><p class="status">The table needs JavaScript to show.</p></noscript>
 <footer class="legend">
+  <p>Code: the document reference from the sheets, or from the file name when the sheets do not have it. Received: the date the file was created. Sent: the date the reply was created, blank when there is no reply.</p>
   <p>DOC documents, MAR material approvals, MIR material inspection requests, RFA requests for approval, RFI requests for information, SHD shop drawings, WIR work inspection requests, ASB as built, LTR letters, TRN transmittals, NCR non conformance reports, JSI job site instructions, CPR change requests, SNA start new activity, RFC requests for change.</p>
   <p>STR structural, ARC architectural, ELEC electrical, MEC mechanical, SUR survey.</p>
 </footer>
@@ -750,13 +789,24 @@ def write_atomic(path, text):
     os.replace(tmp, path)
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Build the CAIRO GATE board from the archive folder.")
+    parser.add_argument("--saved-scan", metavar="PATH",
+                        help="build from a saved archive list instead of listing Drive again")
+    args = parser.parse_args(argv)
     now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     try:
         sheet_titles = load_sheet_titles()
-        files, folder_paths = scan()
+        if args.saved_scan:
+            files, folder_paths, read_at = load_saved_scan(args.saved_scan)
+            # The board is as new as the saved list, not the time of this build.
+            now = datetime.datetime.fromtimestamp(read_at, datetime.timezone.utc).replace(microsecond=0)
+            source = "the saved archive list"
+        else:
+            files, folder_paths = scan()
+            source = "Drive"
     except ScanError as e:
-        print(f"Refresh stopped, existing dashboard kept: {e}", file=sys.stderr)
+        print(f"Refresh stopped, existing board kept: {e}", file=sys.stderr)
         return 1
     model = build_model(files, folder_paths, sheet_titles)
     generated_text = now.strftime("%Y-%m-%d %H:%M UTC")
@@ -769,18 +819,18 @@ def main():
 
     data = build_json(model, generated_at)
     write_atomic(DATA_OUT, json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n")
-    write_atomic(INDEX_OUT, render_page(model["totals"], model["types"], generated_text, logo_b64))
+    write_atomic(INDEX_OUT, render_page(model["totals"], generated_text, logo_b64))
 
     tot = model["totals"]
-    per_type = ", ".join(f'{t["code"]} {t["cards"]} cards, {t["titled"]} titled' for t in model["types"] if t["cards"])
-    print(f"Scan done at {generated_text}: {tot['files']} files, "
-          f"{tot['spreadsheets_excluded']} spreadsheet files left out, "
-          f"{tot['cards']} cards, {tot['links']} links, "
-          f"{tot['files_on_cards']} files on cards, {tot['folders']} folders. "
-          f"Titled cards: {tot['titled_cards']} ({tot['titled_exact']} exact, "
-          f"{tot['titled_by_revision']} ignoring revision), untitled: {tot['untitled_cards']}, "
-          f"cards with a code: {tot['cards_with_code']}, "
-          f"codes on more than one card: {tot['codes_on_more_than_one_card']}. "
+    per_type = ", ".join(f'{t["code"]} {t["rows"]} rows' for t in model["types"] if t["rows"])
+    print(f"Board built at {generated_text} from {source}: {tot['rows']} rows "
+          f"({tot['reply_rows']} reply pairs), {tot['files']} files "
+          f"({tot['spreadsheets_excluded']} spreadsheet files left out), "
+          f"{tot['files_on_rows']} files on rows, {tot['folders']} folders. "
+          f"Titled rows: {tot['titled_rows']} ({tot['titled_exact']} exact, "
+          f"{tot['titled_by_revision']} ignoring revision), untitled: {tot['untitled_rows']}, "
+          f"rows with a code: {tot['rows_with_code']}, "
+          f"codes on more than one row: {tot['codes_on_more_than_one_row']}. "
           f"Sheet duplicates: {tot['sheet_duplicated_references']} "
           f"({tot['sheet_conflicting_duplicates']} conflicting), unusable reference cells: "
           f"{tot['sheet_unusable_reference_cells']}. "
