@@ -201,27 +201,31 @@ def build_model(files, folder_paths):
             # The UNII-prefixed file is the reply and holds the one link. The other
             # file(s) with the same base name are the title file(s): plain text only.
             reply = reply_files[0]
-            title_files = sorted(i["name"] for i in items if i is not reply)
-            cards = [(reply, base, "Reply", reply["created"], title_files, [])]
+            title_items = [i for i in items if i is not reply]
+            title_files = sorted(i["name"] for i in title_items)
+            # RECEIVED is the creation date of the plain title file (the earliest one if
+            # there are several), SENT is the creation date of the UNII reply file.
+            received_src = min(title_items, key=lambda i: i["created"] or "9999")
+            cards = [(reply, base, "Reply", received_src, reply, title_files, [])]
         elif len(items) >= 2:
             # same base name in the same folder (e.g. a PDF and a ZIP): one card.
             # Link the PDF if there is one, otherwise the first file; the rest are plain text.
             link_item = min(items, key=lambda i: (not i["name"].lower().endswith(".pdf"), i["name"]))
             others = sorted(i["name"] for i in items if i is not link_item)
-            cards = [(link_item, base, "Open file", None, [], others)]
+            cards = [(link_item, base, "Open file", link_item, None, [], others)]
         else:
             # a file with no partner keeps its own card, with its own name as the title
             only = items[0]
-            cards = [(only, only["name"], "Open file", None, [], [])]
-        for item, title, label, sent_src, title_files, others in cards:
+            cards = [(only, only["name"], "Open file", only, None, [], [])]
+        for item, title, label, received_src, sent_src, title_files, others in cards:
             shown.setdefault((tab, key), []).append({
                 "name": item["name"],
                 "title": title,
                 "link_label": label,
                 "folder": "/".join(item["path"][2:]),
                 "link": item["link"],
-                "received": fmt_date(item["created"]),
-                "sent": fmt_date(sent_src) if sent_src else "—",
+                "received": fmt_date(received_src["created"]) if received_src else "—",
+                "sent": fmt_date(sent_src["created"]) if sent_src else "—",
                 "title_files": title_files,
                 "others": others,
             })
