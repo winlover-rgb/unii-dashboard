@@ -38,6 +38,8 @@ INDEX_OUT = os.path.join(HERE, "index.html")
 DATA_OUT = os.path.join(HERE, "data.json")
 # Titles from the document register sheets, made by sheet_titles.py (not in git).
 SHEET_TITLES = os.path.join(HERE, "sheet_titles.json")
+# Material and work inspection log rows, made by log_sheets.py (not in git).
+LOG_ROWS = os.path.join(HERE, "log_rows.json")
 TITLE_TYPES = {"DOC", "MAR", "SHD", "RFA", "ASB", "MIR", "WIR", "RFI", "CPR", "SNA", "RFC"}
 SHEET_REF = re.compile(r"CG-PK31A-INN-[A-Z0-9-]*?\d{5}-\d{2}(?!\d)")
 
@@ -114,7 +116,13 @@ DISC_BY_CODE = {"ARC": "ARC", "ELE": "ELEC", "ELEC": "ELEC", "MEC": "MEC", "ME":
 
 # Field order of one row in data.json "rows" (kept short to keep the file small).
 ROW_FIELDS = ["code", "title", "type", "disc", "received", "sent", "folder", "name", "file_id",
-              "kind", "others"]
+              "kind", "others", "record", "status", "revision", "manufacture", "duration",
+              "approval_code"]
+# Log columns that a non-material table shows only when the log has them.
+LOG_OPTIONAL = {"revision": "revision", "duration": "duration", "code": "approval_code"}
+# Status labels from the logs that are kept as the log has them (not CLOSED or WAITING).
+LOG_STATUS_CLOSED = {"CLOSE", "CLOSED"}
+LOG_STATUS_WAITING = {"W", "WAITING", "OPEN"}
 
 
 class ScanError(Exception):
@@ -298,6 +306,87 @@ def number_of(ref):
     return ref.rsplit("-", 1)[0]
 
 
+def load_log_rows():
+    """The log rows from log_rows.json. Raises ScanError if missing or unreadable."""
+    try:
+        with open(LOG_ROWS, encoding="utf-8") as fh:
+            rows = json.load(fh)["rows"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ScanError("the log rows file is missing or unreadable (run log_sheets.py first)")
+    return rows
+
+
+LOG_REF = re.compile(r"-((?:MAR|WIR)-[A-Z0-9-]*?\d{5})(-\d{2})?$")
+
+
+def log_keys(ref):
+    """(full key, number key) of a reference, without the company prefix.
+
+    full key keeps the revision: MAR-MEC-00016-01. number key drops it: MAR-MEC-00016.
+    Both are '' when the reference is not a MAR or WIR reference.
+    """
+    m = LOG_REF.search(ref or "")
+    if not m:
+        return "", ""
+    return m.group(1) + (m.group(2) or ""), m.group(1)
+
+
+def index_log(log_rows):
+    """Lookups for matching log rows to cards: exact reference, full key, and number key.
+
+    The full key keeps the revision, so a card takes the log row of its own revision when
+    the log has it. The number key (any revision) is the fallback, for the WIR logs that
+    have no revision and for cards whose revision is not in the log.
+    """
+    exact, full, number = {}, {}, {}
+    for e in log_rows:
+        ref = e.get("ref", "")
+        exact.setdefault(ref, []).append(e)
+        fk, nk = log_keys(ref)
+        if fk:
+            full.setdefault(fk, []).append(e)
+            number.setdefault(nk, []).append(e)
+    return exact, full, number
+
+
+def match_log(code, index):
+    """The log row for a card's reference, or None: exact, then same revision, then any revision."""
+    exact, full, number = index
+    if not code:
+        return None
+    hits = exact.get(code)
+    if not hits:
+        fk, nk = log_keys(code)
+        if full.get(fk):
+            return full[fk][0]
+        # No row of this revision: take the nearest earlier revision of the document.
+        want = int(revision_of(code) or 0)
+        earlier = [e for e in number.get(nk, []) if int(revision_of(e["ref"]) or 0) <= want]
+        pool = earlier or number.get(nk, [])
+        if pool:
+            return max(pool, key=lambda e: int(revision_of(e["ref"]) or 0))
+        return None
+    return hits[0]
+
+
+def log_status(raw):
+    """CLOSED or WAITING for a log status; other log labels are kept as they are; '' if blank."""
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if s.upper() in LOG_STATUS_CLOSED:
+        return "CLOSED"
+    if s.upper() in LOG_STATUS_WAITING:
+        return "WAITING"
+    return s
+
+
+def revision_of(code):
+    """The revision number on a reference (-01 gives '1'), or '' when there is none."""
+    m = re.search(r"-(\d{2})$", code or "")
+    return str(int(m.group(1))) if m else ""
+
+
 def card_ref(name):
     """The reference on a file's name, or '' when there is none."""
     m = SHEET_REF.search(base_name(name))
@@ -358,7 +447,7 @@ class FolderTable:
         return self.index[path]
 
 
-def build_model(files, folder_paths, sheet_titles):
+def build_model(files, folder_paths, sheet_titles, log_rows):
     """Pairs the files into rows and matches each row to the sheet titles.
 
     One row is one plain file, one reply with its title file(s), or one same-name group
@@ -398,25 +487,43 @@ def build_model(files, folder_paths, sheet_titles):
             only = items[0]
             picked.append((only, only["name"], False, [], only))
 
+    log_index = index_log(log_rows)
+    used_logs = set()
     rows = []
-    for link, title, is_reply, others, received in picked:
+    for link, file_title, is_reply, others, received in picked:
         path = tuple(link["path"])
         ref_in_name = card_ref(link["name"])
         # A row whose reference is on the sheet shows the sheet's title and the sheet's
         # reference. The revision is ignored when the exact reference is not on the sheet.
         hit, how = find_title(ref_in_name, exact, by_number)
-        code = hit["ref"] if hit else ref_in_name
+        # The material and work inspection logs give the record, reference, dates, status
+        # and the other columns. Where the log has no value, the file's own date is used.
+        log = match_log(ref_in_name, log_index)
+        if log:
+            used_logs.add(id(log))
+        log = log or {}
+        code = log.get("ref") or (hit["ref"] if hit else ref_in_name)
+        recv_card = fmt_date(received["created"])
+        sent_card = fmt_date(link["created"]) if is_reply else ""
+        status = log_status(log.get("status")) or ("CLOSED" if is_reply else "WAITING")
         rows.append({
             "path": path,
             "name": link["name"],
             "file_id": link["id"],
-            "title": hit["title"] if hit else title,
+            "title": hit["title"] if hit else (log.get("title") or file_title),
             "sheet_title": hit["title"] if hit else "",
             "code": code,
             "match": how,
+            "log": bool(log),
             "reply": is_reply,
-            "received": fmt_date(received["created"]),
-            "sent": fmt_date(link["created"]) if is_reply else "",
+            "record": log.get("record") or code or "",
+            "received": log.get("received") or recv_card,
+            "sent": log.get("sent") or sent_card,
+            "status": status,
+            "revision": log.get("revision") or revision_of(code),
+            "manufacture": log.get("manufacture", ""),
+            "duration": log.get("duration", ""),
+            "approval_code": log.get("code", ""),
             "type": type_of(code, path),
             "disc": disc_of(code, path[1:2]),
             "others": [(o["name"], o["id"]) for o in others],
@@ -465,7 +572,20 @@ def build_model(files, folder_paths, sheet_titles):
         "sheet_numbers_with_different_titles": len(sheet_summary.get("numbers_with_different_titles", [])),
         "sheet_unusable_reference_cells": sheet_summary.get("unusable_reference_cells", 0),
     }
-    return {"types": types, "by_type": by_type, "rows": rows, "totals": totals}
+    # Which optional columns (revision, duration, CODE) each log type has, for the tables.
+    have = {}
+    for e in log_rows:
+        cols = have.setdefault(e.get("type", ""), set())
+        cols.update(LOG_OPTIONAL[k] for k in e.get("has", []) if k in LOG_OPTIONAL)
+    optional = {t: [f for f in LOG_OPTIONAL.values() if f in cols] for t, cols in have.items()}
+    totals.update({
+        "log_rows": len(log_rows),
+        "log_matched_rows": sum(1 for r in rows if r["log"]),
+        "log_unused_rows": len(log_rows) - len(used_logs),
+        "rows_closed": sum(1 for r in rows if r["status"] == "CLOSED"),
+    })
+    return {"types": types, "by_type": by_type, "rows": rows, "totals": totals,
+            "optional": optional}
 
 
 def row_list(r, folder_index):
@@ -482,6 +602,12 @@ def row_list(r, folder_index):
         r["file_id"],
         "R" if r["reply"] else "O",
         [[n, i] for n, i in r["others"]],
+        r["record"],
+        r["status"],
+        r["revision"],
+        r["manufacture"],
+        r["duration"],
+        r["approval_code"],
     ]
 
 
@@ -494,6 +620,7 @@ def build_json(model, generated_at):
         "generated_at": generated_at,
         "totals": model["totals"],
         "row_fields": ROW_FIELDS,
+        "optional": model["optional"],
         "types": model["types"],
         "folders": folder_index.rows,
         "rows": rows,
@@ -570,7 +697,7 @@ main { padding: 0 0 16px; }
 .board th { position: sticky; top: 0; z-index: 1; padding: 10px; background: var(--surface-2); color: var(--muted); text-align: left; font-size: .75rem; text-transform: uppercase; letter-spacing: .05em; white-space: nowrap; border-bottom: 1px solid var(--line); }
 .board td { padding: 10px; border-bottom: 1px solid var(--line); vertical-align: top; text-align: left; overflow-wrap: anywhere; }
 .board .c-num { width: 3.5rem; color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
-.board .c-disc, .board .c-type, .board .c-status { white-space: nowrap; }
+.board .c-disc, .board .c-status, .board .c-date, .board .c-rev, .board .c-code, .board .c-man { white-space: nowrap; }
 .board .c-rec { color: var(--muted); font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .board .c-ref { min-width: 15rem; }
 .board .c-desc { min-width: 16rem; }
@@ -618,7 +745,6 @@ SCRIPT = r"""
   var BATCH = 200;
   var FILE_URL = "https://drive.google.com/file/d/";
   var EMPTY = "—";
-  var SHEET_REF = /CG-PK31A-INN-[A-Z0-9-]*?\d{5}-\d{2}(?!\d)/;
   var COLORS = {DOC: "#c1202b", MAR: "#e07b1a", WIR: "#1b8a4b", MIR: "#c4a000", SHD: "#2a6fd6",
     RFI: "#14919b", RFA: "#7a3fd1", ASB: "#8d6e63", LTR: "#5c6bc0", TRN: "#9e9d24", NCR: "#d84315",
     JSI: "#00897b", CPR: "#c2185b", SNA: "#3949ab", RFC: "#6d4c41", Other: "#9aa09c"};
@@ -628,6 +754,7 @@ SCRIPT = r"""
   var box = document.getElementById("q");
   var none = document.getElementById("nomatch");
   var board = document.getElementById("board");
+  var head = document.getElementById("head");
   var body = document.getElementById("rows");
   var more = document.getElementById("more");
   var status = document.getElementById("status");
@@ -638,6 +765,7 @@ SCRIPT = r"""
   var shownType = "All", shownDisc = "All";
   var folders = [], rows = [], hay = [], matches = [];
   var shown = 0, filtering = false;
+  var optional = {}, curKey = null, curCols = [];
 
   function el(tag, cls, s) {
     var e = document.createElement(tag);
@@ -664,12 +792,6 @@ SCRIPT = r"""
 
   function pill(text, cls) { return el("span", "pill " + cls, text); }
 
-  function fileRef(name) {
-    var base = name.replace(/\.[^.]*$/, "").replace(/^unii-/i, "").replace(/-reply$/i, "");
-    var m = SHEET_REF.exec(base);
-    return m ? m[0] : "";
-  }
-
   function fileLink(id, label, name) {
     var a = el("a", "", label);
     a.href = FILE_URL + encodeURIComponent(id) + "/view";
@@ -688,42 +810,83 @@ SCRIPT = r"""
   }
 
   function haystack(r) {
-    var s = r[0] + " " + r[1] + " " + r[7] + " " + (r[6] >= 0 ? folders[r[6]] : "");
+    var s = r[0] + " " + r[1] + " " + r[7] + " " + r[11] + " " + r[14] + " " + (r[6] >= 0 ? folders[r[6]] : "");
     for (var k = 0; k < r[10].length; k++) { s += " " + r[10][k][0]; }
     return s.toLowerCase();
   }
 
-  function rowNode(r, n) {
-    var isReply = r[9] === "R";
-    var tr = el("tr");
-    tr.title = r[6] >= 0 ? folders[r[6]] : "";
-    tr.appendChild(td("c-num", String(n)));
-    tr.appendChild(td("c-disc", r[3] ? pill(r[3], "p-disc") : EMPTY));
-    tr.appendChild(td("c-type", pill(r[2], "p-type")));
-    tr.appendChild(td("c-rec", fileRef(r[7]) || r[0] || EMPTY));
-
-    var ref = el("div");
-    var main = fileLink(r[8], r[0] || (isReply ? "Reply" : "Open file"), r[7]);
+  // Table columns. Each entry: header text, cell class, and the function that fills the cell.
+  function refCell(r) {
+    var cell = el("div");
+    var main = fileLink(r[8], r[0] || (r[9] === "R" ? "Reply" : "Open file"), r[7]);
     main.className = "ref-main";
-    ref.appendChild(main);
-    ref.appendChild(el("span", "ref-title", r[1]));
+    cell.appendChild(main);
     if (r[10].length) {
       var links = el("span", "links");
       for (var k = 0; k < r[10].length; k++) {
-        links.appendChild(fileLink(r[10][k][1], isReply ? "Title file" : "Other file", r[10][k][0]));
+        links.appendChild(fileLink(r[10][k][1], r[9] === "R" ? "Title file" : "Other file", r[10][k][0]));
       }
-      ref.appendChild(links);
+      cell.appendChild(links);
     }
-    tr.appendChild(td("c-ref", ref));
+    return cell;
+  }
 
-    var desc = el("div");
-    desc.appendChild(el("span", "t-title", r[1]));
-    desc.appendChild(el("span", "t-date", (isReply && r[5]) ? r[5] : (r[4] || EMPTY)));
-    tr.appendChild(td("c-desc", desc));
+  function statusCell(r) {
+    var cls = r[12] === "CLOSED" ? "s-sent-pill" : (r[12] === "WAITING" ? "s-recv-pill" : "p-disc");
+    return pill(r[12] || EMPTY, cls);
+  }
 
-    tr.appendChild(td("c-status", isReply
-      ? pill("Sent", "s-sent-pill")
-      : pill("Received", "s-recv-pill")));
+  var COL = {
+    record: ["Record Number", "c-rec", function (r) { return r[11] || EMPTY; }],
+    reference: ["Reference Number", "c-ref", refCell],
+    revision: ["Revision No.", "c-rev", function (r) { return r[13] || EMPTY; }],
+    title: ["Title", "c-desc", function (r) { return r[1] || EMPTY; }],
+    manufacture: ["Manufacture", "c-man", function (r) { return r[14] || EMPTY; }],
+    discipline: ["Discipline", "c-disc", function (r) { return r[3] ? pill(r[3], "p-disc") : EMPTY; }],
+    received: ["Received Date", "c-date", function (r) { return r[4] || EMPTY; }],
+    sent: ["Sent Date", "c-date", function (r) { return r[5] || EMPTY; }],
+    duration: ["Duration", "c-date", function (r) { return r[15] || EMPTY; }],
+    approval_code: ["CODE", "c-code", function (r) { return r[16] || EMPTY; }],
+    status: ["Status", "c-status", statusCell]
+  };
+
+  var MAR_COLS = ["record", "reference", "revision", "title", "manufacture", "discipline",
+    "received", "sent", "duration", "approval_code", "status"];
+  var BASE_COLS = ["record", "reference", "title", "received", "sent", "status"];
+
+  // The material table has its own columns. Other types add revision, duration and CODE only
+  // where the log has them. All shows the base columns.
+  function columnsFor(type) {
+    if (type === "All") { return BASE_COLS; }
+    if (type === "MAR") { return MAR_COLS; }
+    var have = optional[type] || [];
+    var cols = ["record", "reference"];
+    if (have.indexOf("revision") !== -1) { cols.push("revision"); }
+    cols.push("title", "received", "sent");
+    if (have.indexOf("duration") !== -1) { cols.push("duration"); }
+    if (have.indexOf("approval_code") !== -1) { cols.push("approval_code"); }
+    cols.push("status");
+    return cols;
+  }
+
+  function showHead(cols) {
+    var tr = el("tr");
+    for (var c = 0; c < cols.length; c++) {
+      var th = el("th", "", COL[cols[c]][0]);
+      th.setAttribute("scope", "col");
+      tr.appendChild(th);
+    }
+    head.textContent = "";
+    head.appendChild(tr);
+  }
+
+  function rowNode(r, cols) {
+    var tr = el("tr");
+    tr.title = r[6] >= 0 ? folders[r[6]] : "";
+    for (var c = 0; c < cols.length; c++) {
+      var col = COL[cols[c]];
+      tr.appendChild(td(col[1], col[2](r)));
+    }
     return tr;
   }
 
@@ -736,7 +899,7 @@ SCRIPT = r"""
   function renderMore() {
     var end = Math.min(shown + BATCH, matches.length);
     var frag = document.createDocumentFragment();
-    for (var i = shown; i < end; i++) { frag.appendChild(rowNode(rows[matches[i]], i + 1)); }
+    for (var i = shown; i < end; i++) { frag.appendChild(rowNode(rows[matches[i]], curCols)); }
     body.appendChild(frag);
     shown = end;
     var left = matches.length - shown;
@@ -750,6 +913,8 @@ SCRIPT = r"""
   function apply() {
     var q = box.value.trim().toLowerCase();
     filtering = q !== "" || shownType !== "All" || shownDisc !== "All";
+    var cols = columnsFor(shownType), key = cols.join(",");
+    if (key !== curKey) { curKey = key; curCols = cols; showHead(cols); }
     matches = [];
     for (var i = 0; i < rows.length; i++) {
       if (passes(rows[i], hay[i], q)) { matches.push(i); }
@@ -835,6 +1000,7 @@ SCRIPT = r"""
     .then(function (r) { if (!r.ok) { throw new Error("load"); } return r.json(); })
     .then(function (d) {
       folders = folderPaths(d.folders);
+      optional = d.optional || {};
       rows = d.rows;
       hay = new Array(rows.length);
       for (var n = 0; n < rows.length; n++) { hay[n] = haystack(rows[n]); }
@@ -927,8 +1093,8 @@ def render_page(totals, generated_text, logo_b64):
   <p id="status" class="status">Loading the table...</p>
   <div id="board" class="tablewrap" hidden>
   <table class="board">
-  <caption class="sr">Every file in the archive, one row per card: a file, or a reply with its title file</caption>
-  <thead><tr><th scope="col">#</th><th scope="col">Disc.</th><th scope="col">Type</th><th scope="col">Record</th><th scope="col">Reference no. &amp; title</th><th scope="col">Description &amp; date</th><th scope="col">Status</th></tr></thead>
+  <caption class="sr">Archive files, one row per card. The columns change with the type filter.</caption>
+  <thead id="head"></thead>
   <tbody id="rows"></tbody>
   </table>
   </div>
@@ -937,7 +1103,9 @@ def render_page(totals, generated_text, logo_b64):
 </main>
 <noscript><p class="status">The table needs JavaScript to show.</p></noscript>
 <footer class="legend">
-  <p>Record: the code in the file name, or the reference when the file name has none. Reference no.: the reference from the sheets, or from the file name when the sheets do not have it. Description &amp; date: the sheet title, or the file name; the date is the reply's creation date when there is a reply, otherwise the file's creation date. Status: Sent when a reply file exists, Received when only the file exists.</p>
+  <p>Record Number: the record number from the log, or the reference when the log has none. Reference Number: the reference from the log, or from the file name when the log does not have it. Title: the sheet title, or the file name. Received Date: from the log, or the file's creation date. Sent Date: from the log, or the reply file's creation date.</p>
+  <p>Status: CLOSED when there is a reply, WAITING when there is none. When the log has a status it is used: Close, CLOSE and Closed show as CLOSED, W and Open as WAITING, and Contractor_Revision and Terminated are shown as the log has them.</p>
+  <p>MAR material approvals show the material columns (manufacture, discipline, duration, CODE). WIR work inspection requests and the other types show revision, duration and CODE only where the log has them.</p>
   <p>DOC documents, MAR material approvals, MIR material inspection requests, RFA requests for approval, RFI requests for information, SHD shop drawings, WIR work inspection requests, ASB as built, LTR letters, TRN transmittals, NCR non conformance reports, JSI job site instructions, CPR change requests, SNA start new activity, RFC requests for change.</p>
   <p>STR structural, ARC architectural, ELEC electrical, MEC mechanical, SUR survey.</p>
 </footer>
@@ -963,6 +1131,7 @@ def main(argv=None):
     now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     try:
         sheet_titles = load_sheet_titles()
+        log_rows = load_log_rows()
         if args.saved_scan:
             files, folder_paths, read_at = load_saved_scan(args.saved_scan)
             # The board is as new as the saved list, not the time of this build.
@@ -974,7 +1143,7 @@ def main(argv=None):
     except ScanError as e:
         print(f"Refresh stopped, existing board kept: {e}", file=sys.stderr)
         return 1
-    model = build_model(files, folder_paths, sheet_titles)
+    model = build_model(files, folder_paths, sheet_titles, log_rows)
     generated_text = now.strftime("%Y-%m-%d %H:%M UTC")
     generated_at = now.isoformat().replace("+00:00", "Z")
 
@@ -1002,6 +1171,8 @@ def main(argv=None):
           f"({tot['sheet_conflicting_duplicates']} conflicting), unusable reference cells: "
           f"{tot['sheet_unusable_reference_cells']}. "
           f"Per type: {per_type or 'none'}.")
+    print(f"Log rows: {tot['log_rows']}, cards with a log row: {tot['log_matched_rows']}, "
+          f"log rows without a card: {tot['log_unused_rows']}, closed rows: {tot['rows_closed']}.")
     return 0
 
 
