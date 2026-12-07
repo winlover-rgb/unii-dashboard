@@ -29,8 +29,10 @@ import urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The full archive folder (read only).
 ROOT_ID = "18sRVeJJfPewsvZ52ZANHBDlxp4SMZG5M"
-ARCHIVE_URL = "https://drive.google.com/drive/folders/" + ROOT_ID
+FOLDER_URL = "https://drive.google.com/drive/folders/"
+ARCHIVE_URL = FOLDER_URL + ROOT_ID
 FILE_URL = "https://drive.google.com/file/d/"
+ID_OK = re.compile(r"^[A-Za-z0-9_-]+$")
 API = "https://www.googleapis.com/drive/v3/files"
 SCAN_WORKERS = 6
 LOGO = os.path.join(HERE, "assets", "logo.jpg")
@@ -187,9 +189,11 @@ def is_spreadsheet(item):
 def scan():
     """Walk every folder under the archive folder, several folders at a time.
 
-    Returns (files, folder_paths). Any failed list call stops the whole scan.
+    Returns (files, folders). Each file record has "folder_id", the id of the folder that
+    directly holds it. folders is a list of (path, folder id, parent folder id) triples, one
+    per folder under the archive folder. Any failed list call stops the whole scan.
     """
-    files, folder_paths = [], []
+    files, folders = [], []
     seen = {ROOT_ID}
     lock = threading.Lock()
 
@@ -204,7 +208,7 @@ def scan():
                     if it["id"] in seen:
                         continue
                     seen.add(it["id"])
-                    folder_paths.append(child)
+                    folders.append((child, it["id"], folder_id))
                 children.append((it["id"], child))
             else:
                 rec = {
@@ -212,6 +216,7 @@ def scan():
                     "name": it["name"],
                     "mime": effective_mime(it),
                     "path": path,
+                    "folder_id": folder_id,
                     "created": it.get("createdTime"),
                     "spreadsheet": is_spreadsheet(it),
                 }
@@ -226,14 +231,16 @@ def scan():
             for res in ex.map(lambda x: work(*x), frontier):
                 nxt.extend(res)
             frontier = nxt
-    return files, folder_paths
+    return files, folders
 
 
 def load_saved_scan(path):
-    """(files, folder_paths, read_time) from a saved archive list. No Drive calls.
+    """(files, folders, read_time) from a saved archive list. No Drive calls.
 
-    The file has the same records scan() returns: "files" and "folders" lists. read_time is
-    the time the list was saved, in seconds since 1970 (used as the board's last-updated time).
+    The file has the records scan() returns: "files" and "folders" lists. Each file has
+    "path" (names) and "folder_id"; each folders entry is {"path": [names], "id": folder id,
+    "parent": parent folder id}. read_time is the time the list was saved, in seconds since
+    1970 (used as the board's last-updated time).
     """
     try:
         with open(path, encoding="utf-8") as fh:
@@ -241,12 +248,13 @@ def load_saved_scan(path):
         files = data["files"]
         for f in files:
             f["path"] = tuple(f["path"])
-        folder_paths = [tuple(p) for p in data["folders"]]
+            f["folder_id"] = str(f["folder_id"])
+        folders = [(tuple(e["path"]), str(e["id"]), str(e["parent"])) for e in data["folders"]]
     except (OSError, ValueError, KeyError, TypeError):
         raise ScanError("the saved archive list is missing or unreadable")
     if not files:
         raise ScanError("the saved archive list has no files")
-    return files, folder_paths, os.path.getmtime(path)
+    return files, folders, os.path.getmtime(path)
 
 
 UNII_PREFIX = re.compile(r"^unii-", re.IGNORECASE)
@@ -432,19 +440,26 @@ def disc_of(ref, folder):
 
 
 class FolderTable:
-    """Folder paths as [parent index, name] rows, parents always before children."""
+    """Folders as [parent index, name, folder id] rows, parents always before children.
 
-    def __init__(self):
-        self.index = {(): -1}
+    info maps a Drive folder id to (name, parent folder id). Rows are keyed by folder id, so
+    two folders with the same name in the same place each keep their own row and id. The
+    archive folder itself is index -1 and has no row.
+    """
+
+    def __init__(self, info):
+        self.info = info
+        self.index = {ROOT_ID: -1}
         self.rows = []
 
-    def get(self, path):
-        if path in self.index:
-            return self.index[path]
-        parent = self.get(path[:-1])
-        self.rows.append([parent, path[-1]])
-        self.index[path] = len(self.rows) - 1
-        return self.index[path]
+    def get(self, fid):
+        if fid in self.index:
+            return self.index[fid]
+        name, parent = self.info[fid]
+        pidx = self.get(parent)
+        self.rows.append([pidx, name, fid if ID_OK.match(fid) else None])
+        self.index[fid] = len(self.rows) - 1
+        return self.index[fid]
 
 
 def build_model(files, folder_paths, sheet_titles, log_rows):
@@ -459,14 +474,14 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
     hidden = sum(1 for f in not_sheets if HIDDEN_NAME_RE.search(f["name"]))
     kept = [f for f in not_sheets if not HIDDEN_NAME_RE.search(f["name"])]
 
-    # group files by folder and base name, then apply the UNII pair rule
+    # group files by folder (by folder id) and base name, then apply the UNII pair rule
     groups = {}
     for f in kept:
-        groups.setdefault((tuple(f["path"]), base_name(f["name"])), []).append(f)
+        groups.setdefault((f["folder_id"], base_name(f["name"])), []).append(f)
 
     # (link file, title, is a reply, other files, received file)
     picked = []
-    for (_path, base), items in groups.items():
+    for (_folder, base), items in groups.items():
         reply_files = [i for i in items if is_unii(i["name"])]
         if len(items) >= 2 and len(reply_files) == 1:
             # The UNII-prefixed file is the reply and holds the first link. The other
@@ -510,6 +525,7 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
         status = log_status(log.get("status")) or ("CLOSED" if is_reply else "WAITING")
         rows.append({
             "path": path,
+            "folder_id": link["folder_id"],
             "name": link["name"],
             "file_id": link["id"],
             "title": hit["title"] if hit else (log.get("title") or file_title),
@@ -613,12 +629,13 @@ def row_list(r, folder_index):
     ]
 
 
-def build_json(model, generated_at):
-    folder_index = FolderTable()
-    rows = [row_list(r, folder_index.get(r["path"])) for r in model["rows"]]
+def build_json(model, generated_at, folder_info):
+    folder_index = FolderTable(folder_info)
+    rows = [row_list(r, folder_index.get(r["folder_id"])) for r in model["rows"]]
     return {
         "title": "CAIRO GATE DASHBOARD",
         "archive_url": ARCHIVE_URL,
+        "folder_url": FOLDER_URL,
         "generated_at": generated_at,
         "totals": model["totals"],
         "row_fields": ROW_FIELDS,
@@ -748,6 +765,8 @@ SCRIPT = r"""
   "use strict";
   var BATCH = 200;
   var archiveUrl = "";
+  var folderUrl = "";
+  var folderIds = [];
   var EMPTY = "—";
   var COLORS = {DOC: "#c1202b", MAR: "#e07b1a", WIR: "#1b8a4b", MIR: "#c4a000", SHD: "#2a6fd6",
     RFI: "#14919b", RFA: "#7a3fd1", ASB: "#8d6e63", LTR: "#5c6bc0", TRN: "#9e9d24", NCR: "#d84315",
@@ -796,14 +815,20 @@ SCRIPT = r"""
 
   function pill(text, cls) { return el("span", "pill " + cls, text); }
 
-  // Opens the archive folder (the whole archive, where the files are).
-  function folderLink(label, name) {
+  // Opens the folder that holds the row's files. Rows whose folder has no id (or sit in the
+  // archive folder itself) open the archive folder.
+  function folderLink(label, name, href) {
     var a = el("a", "", label);
-    a.href = archiveUrl;
+    a.href = href;
     a.target = "_blank";
     a.rel = "noopener";
     a.title = name;
     return a;
+  }
+
+  function rowFolderUrl(r) {
+    var id = r[6] >= 0 ? folderIds[r[6]] : "";
+    return id ? folderUrl + id : archiveUrl;
   }
 
   function folderPaths(list) {
@@ -821,10 +846,10 @@ SCRIPT = r"""
   }
 
   // Table columns. Each entry: header text, cell class, and the function that fills the cell.
-  // The one link in the table: the reference opens the archive folder, where the files are.
+  // The one link in the table: the reference opens the folder that holds the row's files.
   function refCell(r) {
     var cell = el("div");
-    var main = folderLink(r[0] || "Open folder", r[7]);
+    var main = folderLink(r[0] || "Open folder", r[7], rowFolderUrl(r));
     main.className = "ref-main";
     cell.appendChild(main);
     return cell;
@@ -1007,6 +1032,8 @@ SCRIPT = r"""
     .then(function (r) { if (!r.ok) { throw new Error("load"); } return r.json(); })
     .then(function (d) {
       folders = folderPaths(d.folders);
+      folderIds = d.folders.map(function (f) { return f[2] || ""; });
+      folderUrl = d.folder_url;
       archiveUrl = d.archive_url;
       optional = d.optional || {};
       rows = d.rows;
@@ -1111,7 +1138,7 @@ def render_page(totals, generated_text, logo_b64):
 </main>
 <noscript><p class="status">The table needs JavaScript to show.</p></noscript>
 <footer class="legend">
-  <p>Record Number: the record number from the log, or the reference when the log has none. Reference Number: the reference from the log, or from the file name when the log does not have it. Click it to open the archive folder. Title: the sheet title, or the file name. Received Date: the creation date of the title file, or the log's date when there is no file date. Sent Date: the creation date of the reply file, or the log's date when there is no file date.</p>
+  <p>Record Number: the record number from the log, or the reference when the log has none. Reference Number: the reference from the log, or from the file name when the log does not have it. Click it to open the folder with the files. Title: the sheet title, or the file name. Received Date: the creation date of the title file, or the log's date when there is no file date. Sent Date: the creation date of the reply file, or the log's date when there is no file date.</p>
   <p>Status: CLOSED when there is a reply, WAITING when there is none. When the log has a status it is used: Close, CLOSE and Closed show as CLOSED, W and Open as WAITING, and Contractor_Revision and Terminated are shown as the log has them.</p>
   <p>MAR material approvals show the material columns (manufacture, discipline, duration, CODE). WIR work inspection requests and the other types show revision and duration only where the log has them. CODE is on every table: C in red, B in green, other codes as the log has them.</p>
   <p>DOC documents, MAR material approvals, MIR material inspection requests, RFA requests for approval, RFI requests for information, SHD shop drawings, WIR work inspection requests, ASB as built, LTR letters, TRN transmittals, NCR non conformance reports, JSI job site instructions, CPR change requests, SNA start new activity, RFC requests for change.</p>
@@ -1141,16 +1168,18 @@ def main(argv=None):
         sheet_titles = load_sheet_titles()
         log_rows = load_log_rows()
         if args.saved_scan:
-            files, folder_paths, read_at = load_saved_scan(args.saved_scan)
+            files, folders, read_at = load_saved_scan(args.saved_scan)
             # The board is as new as the saved list, not the time of this build.
             now = datetime.datetime.fromtimestamp(read_at, datetime.timezone.utc).replace(microsecond=0)
             source = "the saved archive list"
         else:
-            files, folder_paths = scan()
+            files, folders = scan()
             source = "Drive"
     except ScanError as e:
         print(f"Refresh stopped, existing board kept: {e}", file=sys.stderr)
         return 1
+    folder_paths = [p for p, _, _ in folders]
+    folder_info = {fid: (path[-1], parent) for path, fid, parent in folders}
     model = build_model(files, folder_paths, sheet_titles, log_rows)
     generated_text = now.strftime("%Y-%m-%d %H:%M UTC")
     generated_at = now.isoformat().replace("+00:00", "Z")
@@ -1160,7 +1189,7 @@ def main(argv=None):
         with open(LOGO, "rb") as fh:
             logo_b64 = base64.b64encode(fh.read()).decode("ascii")
 
-    data = build_json(model, generated_at)
+    data = build_json(model, generated_at, folder_info)
     write_atomic(DATA_OUT, json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n")
     write_atomic(INDEX_OUT, render_page(model["totals"], generated_text, logo_b64))
 
