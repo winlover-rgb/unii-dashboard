@@ -721,12 +721,8 @@ main { padding: 0 0 16px; }
 .chip .n { min-width: 1.6em; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); color: var(--ink); font-size: .78rem; text-align: center; font-variant-numeric: tabular-nums; }
 .chip[aria-pressed="true"] { background: var(--ink); color: var(--on-accent); border-color: var(--ink); }
 .chip[aria-pressed="true"] .n { background: var(--accent); color: var(--on-accent); }
-.chip:focus-visible, .tab:focus-visible, .search input:focus-visible, .more:focus-visible, .board a:focus-visible, .archive:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.chip:focus-visible, .search input:focus-visible, .more:focus-visible, .board a:focus-visible, .archive:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .listing { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-.tabs { display: flex; overflow-x: auto; padding: 0 6px; border-bottom: 1px solid var(--line); }
-.tab { flex: 0 0 auto; min-height: 44px; padding: 10px 14px; background: none; border: 0; border-bottom: 3px solid transparent; color: var(--muted); font: inherit; font-weight: 700; letter-spacing: .04em; cursor: pointer; white-space: nowrap; }
-.tab[aria-pressed="true"] { color: var(--ink); border-bottom-color: var(--accent); }
-.count { margin: 10px 14px 0; color: var(--muted); font-size: .9rem; min-height: 1.2em; }
 .nomatch { margin: 12px 14px; padding: 14px; background: var(--bg); border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); }
 .status { margin: 0; padding: 16px; color: var(--muted); }
 .tablewrap { margin-top: 10px; overflow-x: auto; -webkit-overflow-scrolling: touch; border-top: 1px solid var(--line); }
@@ -802,7 +798,6 @@ SCRIPT = r"""
   var body = document.getElementById("rows");
   var more = document.getElementById("more");
   var status = document.getElementById("status");
-  var countLine = document.getElementById("count");
   var barEl = document.getElementById("bar");
   var legendEl = document.getElementById("bar-legend");
   var barTotal = document.getElementById("bar-total");
@@ -959,9 +954,6 @@ SCRIPT = r"""
     var left = matches.length - shown;
     more.hidden = left <= 0;
     more.textContent = "Show " + fmt(Math.min(BATCH, left)) + " more (" + fmt(left) + " left)";
-    countLine.textContent = filtering
-      ? fmt(matches.length) + " rows match · showing " + fmt(shown)
-      : "Showing " + fmt(shown) + " of " + fmt(rows.length) + " rows";
   }
 
   function apply() {
@@ -1082,11 +1074,6 @@ def chip(attr, value, label, key, title="", pressed=False):
             f'aria-pressed="{"true" if pressed else "false"}"{ttl}>{esc(label)}{count}</button>')
 
 
-def tab(value, pressed=False):
-    return (f'<button type="button" class="tab" data-disc-btn="{esc(value)}" '
-            f'aria-pressed="{"true" if pressed else "false"}">{esc(value)}</button>')
-
-
 def render_page(totals, generated_text, logo_b64):
     display = TYPE_ORDER + [OTHER]
     type_chips = chip("data-type-btn", "All", "All Types", "T:All", pressed=True) + "".join(
@@ -1094,7 +1081,6 @@ def render_page(totals, generated_text, logo_b64):
         for code in display)
     disc_chips = chip("data-disc-btn", "All", "All", "D:All", pressed=True) + "".join(
         chip("data-disc-btn", d, d, f"D:{d}", DISC.get(d, d)) for d in DISC_ORDER)
-    disc_tabs = tab("All", pressed=True) + "".join(tab(d) for d in DISC_ORDER)
     t = totals
     totals_text = (f"{t['rows']:,} rows · {t['files']:,} files · {t['folders']:,} folders · "
                    f"{t['titled_rows']:,} with a sheet title · {t['untitled_rows']:,} without")
@@ -1144,8 +1130,6 @@ def render_page(totals, generated_text, logo_b64):
   <div class="chips" role="group" aria-label="Discipline">{disc_chips}</div>
 </section>
 <section class="listing" aria-label="Archive table">
-  <div class="tabs" role="group" aria-label="Discipline tabs">{disc_tabs}</div>
-  <p id="count" class="count" aria-live="polite"></p>
   <p id="nomatch" class="nomatch" hidden>No rows match. Try another word, or set the buttons back to All.</p>
   <p id="status" class="status">Loading the table...</p>
   <div id="board" class="tablewrap" hidden>

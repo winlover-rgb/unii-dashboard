@@ -58,12 +58,8 @@ main { padding: 0 0 16px; }
 .chip .n { min-width: 1.6em; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); color: var(--ink); font-size: .78rem; text-align: center; font-variant-numeric: tabular-nums; }
 .chip[aria-pressed="true"] { background: var(--ink); color: var(--on-accent); border-color: var(--ink); }
 .chip[aria-pressed="true"] .n { background: var(--accent); color: var(--on-accent); }
-.chip:focus-visible, .tab:focus-visible, .search input:focus-visible, .more:focus-visible, .board a:focus-visible, .archive:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.chip:focus-visible, .search input:focus-visible, .more:focus-visible, .board a:focus-visible, .archive:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .listing { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-.tabs { display: flex; overflow-x: auto; padding: 0 6px; border-bottom: 1px solid var(--line); }
-.tab { flex: 0 0 auto; min-height: 44px; padding: 10px 14px; background: none; border: 0; border-bottom: 3px solid transparent; color: var(--muted); font: inherit; font-weight: 700; letter-spacing: .04em; cursor: pointer; white-space: nowrap; }
-.tab[aria-pressed="true"] { color: var(--ink); border-bottom-color: var(--accent); }
-.count { margin: 10px 14px 0; color: var(--muted); font-size: .9rem; min-height: 1.2em; }
 .nomatch { margin: 12px 14px; padding: 14px; background: var(--bg); border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); }
 .status { margin: 0; padding: 16px; color: var(--muted); }
 .tablewrap { margin-top: 10px; overflow-x: auto; -webkit-overflow-scrolling: touch; border-top: 1px solid var(--line); }
@@ -151,8 +147,6 @@ main { padding: 0 0 16px; }
   <div class="chips" role="group" aria-label="Discipline"><button type="button" class="chip" data-disc-btn="All" aria-pressed="true">All<span class="n" data-n="D:All">0</span></button><button type="button" class="chip" data-disc-btn="MEC" aria-pressed="false" title="Mechanical">MEC<span class="n" data-n="D:MEC">0</span></button><button type="button" class="chip" data-disc-btn="ELEC" aria-pressed="false" title="Electrical">ELEC<span class="n" data-n="D:ELEC">0</span></button><button type="button" class="chip" data-disc-btn="SUR" aria-pressed="false" title="Survey">SUR<span class="n" data-n="D:SUR">0</span></button><button type="button" class="chip" data-disc-btn="STR" aria-pressed="false" title="Structural">STR<span class="n" data-n="D:STR">0</span></button><button type="button" class="chip" data-disc-btn="ARC" aria-pressed="false" title="Architectural">ARC<span class="n" data-n="D:ARC">0</span></button></div>
 </section>
 <section class="listing" aria-label="Archive table">
-  <div class="tabs" role="group" aria-label="Discipline tabs"><button type="button" class="tab" data-disc-btn="All" aria-pressed="true">All</button><button type="button" class="tab" data-disc-btn="MEC" aria-pressed="false">MEC</button><button type="button" class="tab" data-disc-btn="ELEC" aria-pressed="false">ELEC</button><button type="button" class="tab" data-disc-btn="SUR" aria-pressed="false">SUR</button><button type="button" class="tab" data-disc-btn="STR" aria-pressed="false">STR</button><button type="button" class="tab" data-disc-btn="ARC" aria-pressed="false">ARC</button></div>
-  <p id="count" class="count" aria-live="polite"></p>
   <p id="nomatch" class="nomatch" hidden>No rows match. Try another word, or set the buttons back to All.</p>
   <p id="status" class="status">Loading the table...</p>
   <div id="board" class="tablewrap" hidden>
@@ -194,7 +188,6 @@ main { padding: 0 0 16px; }
   var body = document.getElementById("rows");
   var more = document.getElementById("more");
   var status = document.getElementById("status");
-  var countLine = document.getElementById("count");
   var barEl = document.getElementById("bar");
   var legendEl = document.getElementById("bar-legend");
   var barTotal = document.getElementById("bar-total");
@@ -351,9 +344,6 @@ main { padding: 0 0 16px; }
     var left = matches.length - shown;
     more.hidden = left <= 0;
     more.textContent = "Show " + fmt(Math.min(BATCH, left)) + " more (" + fmt(left) + " left)";
-    countLine.textContent = filtering
-      ? fmt(matches.length) + " rows match · showing " + fmt(shown)
-      : "Showing " + fmt(shown) + " of " + fmt(rows.length) + " rows";
   }
 
   function apply() {
