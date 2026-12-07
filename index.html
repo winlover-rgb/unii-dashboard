@@ -162,7 +162,7 @@ main { padding: 0 0 16px; }
 <noscript><p class="status">The table needs JavaScript to show.</p></noscript>
 <footer class="legend">
   <p>Only cards with a row in the material or work inspection logs are shown. Record Number: the record number of the log row with the same reference; empty when the card has no log row. Reference Number: the reference from the log, or from the file name when the log does not have it. Click it to open the folder with the files. Title: the sheet title, or the file name. Received Date: the creation date of the title file, or the log's date when there is no file date. MODIFIED DATE: the creation date of the UNII-named reply file in the same folder, or the log's date when there is no UNII file.</p>
-  <p>Status: CLOSED when there is a reply, WAITING when there is none. When the log has a status it is used: Close, CLOSE and Closed show as CLOSED, W and Open as WAITING, and Contractor_Revision and Terminated are shown as the log has them. CLOSED takes the colour of the row's CODE (red for C, green for B, grey for D; red when the code is blank). WAITING is yellow.</p>
+  <p>Status: CLOSED when there is a reply, WAITING when there is none. When the log has a status it is used: Close, CLOSE and Closed show as CLOSED, W and Open as WAITING, and Contractor_Revision and Terminated are shown as the log has them. CLOSED takes the colour of the row's CODE (red for C, green for B, grey for D; red when the code is blank). WAITING shows as a yellow W (the word WAITING on hover).</p>
   <p>MAR material approvals show the material columns (manufacture, discipline, duration, CODE). WIR work inspection requests and the other types show revision and duration only where the log has them. CODE is on every table: C in red, B in green, D in grey, W in yellow (a WAITING row with no code also shows a yellow W), other codes as the log has them.</p>
   <p>DOC documents, MAR material approvals, MIR material inspection requests, RFA requests for approval, RFI requests for information, SHD shop drawings, WIR work inspection requests, ASB as built, LTR letters, TRN transmittals, NCR non conformance reports, JSI job site instructions, CPR change requests, SNA start new activity, RFC requests for change.</p>
   <p>STR structural, ARC architectural, ELEC electrical, MEC mechanical, SUR survey.</p>
@@ -262,15 +262,20 @@ main { padding: 0 0 16px; }
   }
 
   // Status: CLOSED takes the row's CODE colour (C red, B green, D grey); a blank or other code
-  // keeps the CLOSED red. WAITING is yellow.
+  // keeps the CLOSED red. WAITING shows a yellow W; the full word is the tooltip. The row data
+  // keeps the word WAITING, so search and counts are unchanged.
   function statusCell(r) {
     var code = (r[16] || "").trim().toUpperCase();
     if (r[12] === "CLOSED") {
       var closedCls = code === "B" ? "k-b" : (code === "D" ? "k-d" : (code === "C" ? "k-c" : "s-closed-pill"));
       return pill(r[12], closedCls);
     }
-    var cls = r[12] === "WAITING" ? "s-recv-pill" : "p-disc";
-    return pill(r[12] || EMPTY, cls);
+    if (r[12] === "WAITING") {
+      var w = pill("W", "s-recv-pill");
+      w.title = "WAITING";
+      return w;
+    }
+    return pill(r[12] || EMPTY, "p-disc");
   }
 
   // CODE: C in red, B in green, D in grey (any case, spaces ignored). W, and a WAITING row with no
