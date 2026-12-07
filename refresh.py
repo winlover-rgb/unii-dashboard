@@ -733,7 +733,7 @@ def build_json(model, generated_at, folder_info):
     folder_index = FolderTable(folder_info)
     rows = [row_list(r, folder_index.get(r["folder_id"])) for r in model["rows"]]
     return {
-        "title": "CAIRO GATE ALL LOGS",
+        "title": "CAIRO GATE ALL Discipline LOGS",
         "archive_url": ARCHIVE_URL,
         "folder_url": FOLDER_URL,
         "generated_at": generated_at,
@@ -1233,14 +1233,14 @@ def render_page(totals, generated_text, logo_b64):
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
-<title>CAIRO GATE ALL LOGS</title>
+<title>CAIRO GATE ALL Discipline LOGS</title>
 <style>{CSS}{colour_css()}</style>
 </head>
 <body>
 <header class="top">
   <div class="brand">
     {logo}
-    <a class="title-link" href="{esc(ARCHIVE_URL)}" target="_blank" rel="noopener"><h1>CAIRO GATE ALL LOGS</h1></a>
+    <a class="title-link" href="{esc(ARCHIVE_URL)}" target="_blank" rel="noopener"><h1>CAIRO GATE ALL Discipline LOGS</h1></a>
     <p class="updated">Last updated: {esc(generated_text)}</p>
     <p class="totals">{esc(totals_text)}</p>
   </div>
