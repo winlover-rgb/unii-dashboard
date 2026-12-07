@@ -708,6 +708,8 @@ main { padding: 0 0 16px; }
 .p-disc { color: var(--ink); border-color: #9aa09c; background: var(--surface); }
 .p-type { color: var(--accent); border-color: #e7a3a8; background: #fdf1f2; }
 .s-sent-pill { color: #1e6b35; border-color: #9fd3ad; background: #e6f5ea; }
+.k-c { color: #a51b25; border-color: #e7a3a8; background: #fdf1f2; }
+.k-b { color: #1e6b35; border-color: #9fd3ad; background: #e6f5ea; }
 .s-recv-pill { color: #7a5a00; border-color: #e8cf6a; background: #fff6d6; }
 .t-title { display: block; font-weight: 600; }
 .t-date { display: block; margin-top: 3px; color: var(--muted); font-size: .8rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -745,7 +747,7 @@ SCRIPT = r"""
 (function () {
   "use strict";
   var BATCH = 200;
-  var FILE_URL = "https://drive.google.com/file/d/";
+  var archiveUrl = "";
   var EMPTY = "—";
   var COLORS = {DOC: "#c1202b", MAR: "#e07b1a", WIR: "#1b8a4b", MIR: "#c4a000", SHD: "#2a6fd6",
     RFI: "#14919b", RFA: "#7a3fd1", ASB: "#8d6e63", LTR: "#5c6bc0", TRN: "#9e9d24", NCR: "#d84315",
@@ -794,9 +796,10 @@ SCRIPT = r"""
 
   function pill(text, cls) { return el("span", "pill " + cls, text); }
 
-  function fileLink(id, label, name) {
+  // Opens the archive folder (the whole archive, where the files are).
+  function folderLink(label, name) {
     var a = el("a", "", label);
-    a.href = FILE_URL + encodeURIComponent(id) + "/view";
+    a.href = archiveUrl;
     a.target = "_blank";
     a.rel = "noopener";
     a.title = name;
@@ -818,24 +821,27 @@ SCRIPT = r"""
   }
 
   // Table columns. Each entry: header text, cell class, and the function that fills the cell.
+  // The one link in the table: the reference opens the archive folder, where the files are.
   function refCell(r) {
     var cell = el("div");
-    var main = fileLink(r[8], r[0] || (r[9] === "R" ? "Reply" : "Open file"), r[7]);
+    var main = folderLink(r[0] || "Open folder", r[7]);
     main.className = "ref-main";
     cell.appendChild(main);
-    if (r[10].length) {
-      var links = el("span", "links");
-      for (var k = 0; k < r[10].length; k++) {
-        links.appendChild(fileLink(r[10][k][1], r[9] === "R" ? "Title file" : "Other file", r[10][k][0]));
-      }
-      cell.appendChild(links);
-    }
     return cell;
   }
 
   function statusCell(r) {
     var cls = r[12] === "CLOSED" ? "s-sent-pill" : (r[12] === "WAITING" ? "s-recv-pill" : "p-disc");
     return pill(r[12] || EMPTY, cls);
+  }
+
+  // CODE: C in red, B in green (any case, spaces ignored). Other codes and blanks stay plain.
+  function codeCell(r) {
+    var raw = r[16] || "";
+    var code = raw.trim().toUpperCase();
+    if (code === "C") { return pill(raw.trim(), "k-c"); }
+    if (code === "B") { return pill(raw.trim(), "k-b"); }
+    return raw || EMPTY;
   }
 
   var COL = {
@@ -848,16 +854,16 @@ SCRIPT = r"""
     received: ["Received Date", "c-date", function (r) { return r[4] || EMPTY; }],
     sent: ["Sent Date", "c-date", function (r) { return r[5] || EMPTY; }],
     duration: ["Duration", "c-date", function (r) { return r[15] || EMPTY; }],
-    approval_code: ["CODE", "c-code", function (r) { return r[16] || EMPTY; }],
+    approval_code: ["CODE", "c-code", codeCell],
     status: ["Status", "c-status", statusCell]
   };
 
   var MAR_COLS = ["record", "reference", "revision", "title", "manufacture", "discipline",
     "received", "sent", "duration", "approval_code", "status"];
-  var BASE_COLS = ["record", "reference", "title", "received", "sent", "status"];
+  var BASE_COLS = ["record", "reference", "title", "received", "sent", "approval_code", "status"];
 
-  // The material table has its own columns. Other types add revision, duration and CODE only
-  // where the log has them. All shows the base columns.
+  // The material table has its own columns. Other types add revision and duration only
+  // where the log has them. CODE is on every table, just before Status.
   function columnsFor(type) {
     if (type === "All") { return BASE_COLS; }
     if (type === "MAR") { return MAR_COLS; }
@@ -866,8 +872,7 @@ SCRIPT = r"""
     if (have.indexOf("revision") !== -1) { cols.push("revision"); }
     cols.push("title", "received", "sent");
     if (have.indexOf("duration") !== -1) { cols.push("duration"); }
-    if (have.indexOf("approval_code") !== -1) { cols.push("approval_code"); }
-    cols.push("status");
+    cols.push("approval_code", "status");
     return cols;
   }
 
@@ -1002,6 +1007,7 @@ SCRIPT = r"""
     .then(function (r) { if (!r.ok) { throw new Error("load"); } return r.json(); })
     .then(function (d) {
       folders = folderPaths(d.folders);
+      archiveUrl = d.archive_url;
       optional = d.optional || {};
       rows = d.rows;
       hay = new Array(rows.length);
@@ -1105,9 +1111,9 @@ def render_page(totals, generated_text, logo_b64):
 </main>
 <noscript><p class="status">The table needs JavaScript to show.</p></noscript>
 <footer class="legend">
-  <p>Record Number: the record number from the log, or the reference when the log has none. Reference Number: the reference from the log, or from the file name when the log does not have it. Title: the sheet title, or the file name. Received Date: the creation date of the title file, or the log's date when there is no file date. Sent Date: the creation date of the reply file, or the log's date when there is no file date.</p>
+  <p>Record Number: the record number from the log, or the reference when the log has none. Reference Number: the reference from the log, or from the file name when the log does not have it. Click it to open the archive folder. Title: the sheet title, or the file name. Received Date: the creation date of the title file, or the log's date when there is no file date. Sent Date: the creation date of the reply file, or the log's date when there is no file date.</p>
   <p>Status: CLOSED when there is a reply, WAITING when there is none. When the log has a status it is used: Close, CLOSE and Closed show as CLOSED, W and Open as WAITING, and Contractor_Revision and Terminated are shown as the log has them.</p>
-  <p>MAR material approvals show the material columns (manufacture, discipline, duration, CODE). WIR work inspection requests and the other types show revision, duration and CODE only where the log has them.</p>
+  <p>MAR material approvals show the material columns (manufacture, discipline, duration, CODE). WIR work inspection requests and the other types show revision and duration only where the log has them. CODE is on every table: C in red, B in green, other codes as the log has them.</p>
   <p>DOC documents, MAR material approvals, MIR material inspection requests, RFA requests for approval, RFI requests for information, SHD shop drawings, WIR work inspection requests, ASB as built, LTR letters, TRN transmittals, NCR non conformance reports, JSI job site instructions, CPR change requests, SNA start new activity, RFC requests for change.</p>
   <p>STR structural, ARC architectural, ELEC electrical, MEC mechanical, SUR survey.</p>
 </footer>
