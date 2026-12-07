@@ -112,6 +112,16 @@ TYPE_LABELS = {
 DISC_ORDER = ["MEC", "ELEC", "SUR", "STR", "ARC"]
 DISC = {"STR": "Structural", "ARC": "Architectural", "ELEC": "Electrical", "MEC": "Mechanical",
         "SUR": "Survey"}
+# One colour per type code and per discipline code, used on the type and discipline buttons,
+# the type bar, the type code inside the reference number and the discipline pill. Text colours
+# are dark enough to read on white. None is red, green, grey or yellow, so the CODE and STATUS
+# colours stay distinct from them.
+TYPE_COLORS = {"DOC": "#af5109", "MAR": "#0f766e", "WIR": "#2563eb", "SHD": "#7c3aed",
+               "RFI": "#cc226d", "MIR": "#7c2d12", "ASB": "#4c1d95", "RFA": "#a21caf",
+               "LTR": "#c2410c", "TRN": "#9a3412", "NCR": "#5b21b6", "JSI": "#134e4a",
+               "CPR": "#1e40af", "SNA": "#86198f", "RFC": "#0e7490", OTHER: "#4f46e5"}
+DISC_COLORS = {"MEC": "#1e3a8a", "ELEC": "#701a75", "SUR": "#831843", "STR": "#0369a1",
+               "ARC": "#164e63"}
 # Discipline codes as written in the reference numbers.
 DISC_BY_CODE = {"ARC": "ARC", "ELE": "ELEC", "ELEC": "ELEC", "MEC": "MEC", "ME": "MEC",
                 "SU": "SUR", "SUR": "SUR", "ST": "STR", "STR": "STR"}
@@ -847,6 +857,31 @@ main { padding: 0 0 16px; }
 }
 """
 
+
+def _mix(hex_color, share):
+    """The colour mixed with white: share of the colour, the rest white."""
+    h = hex_color.lstrip("#")
+    parts = [round(int(h[i:i + 2], 16) * share + 255 * (1 - share)) for i in (0, 2, 4)]
+    return "#%02x%02x%02x" % tuple(parts)
+
+
+def colour_css():
+    """Colour rules for the type and discipline codes, added after CSS. Text and border use the
+    code colour; the tint is a soft background. Pressed filter buttons fill with the colour."""
+    rules = [".tk { padding: 0 3px; border-radius: 4px; }"]
+    for code, c in TYPE_COLORS.items():
+        rules.append(f".tk-{code} {{ color: {c}; background: {_mix(c, 0.08)}; }}")
+        rules.append(f".ct-{code} {{ color: {c}; border-color: {c}; }}")
+        rules.append(f'.ct-{code}[aria-pressed="true"] {{ background: {c}; border-color: {c}; color: #ffffff; }}')
+        rules.append(f'.ct-{code}[aria-pressed="true"] .n {{ background: #ffffff; color: {c}; }}')
+    for code, c in DISC_COLORS.items():
+        rules.append(f".d-{code} {{ color: {c}; border-color: {_mix(c, 0.45)}; background: {_mix(c, 0.08)}; }}")
+        rules.append(f".cd-{code} {{ color: {c}; border-color: {c}; }}")
+        rules.append(f'.cd-{code}[aria-pressed="true"] {{ background: {c}; border-color: {c}; color: #ffffff; }}')
+        rules.append(f'.cd-{code}[aria-pressed="true"] .n {{ background: #ffffff; color: {c}; }}')
+    return "\n".join(rules) + "\n"
+
+
 # Fills the summary, the type bar and the table from data.json. Row text is set with
 # textContent, never as HTML, because file and folder names are data.
 SCRIPT = r"""
@@ -857,9 +892,8 @@ SCRIPT = r"""
   var folderUrl = "";
   var folderIds = [];
   var EMPTY = "—";
-  var COLORS = {DOC: "#c1202b", MAR: "#e07b1a", WIR: "#1b8a4b", MIR: "#c4a000", SHD: "#2a6fd6",
-    RFI: "#14919b", RFA: "#7a3fd1", ASB: "#8d6e63", LTR: "#5c6bc0", TRN: "#9e9d24", NCR: "#d84315",
-    JSI: "#00897b", CPR: "#c2185b", SNA: "#3949ab", RFC: "#6d4c41", Other: "#9aa09c"};
+  var COLORS = __TYPE_COLORS__;
+  var DISC_COLORS = __DISC_COLORS__;
   var typeBtns = document.querySelectorAll("[data-type-btn]");
   var discBtns = document.querySelectorAll("[data-disc-btn]");
   var numbers = document.querySelectorAll("[data-n]");
@@ -935,12 +969,29 @@ SCRIPT = r"""
 
   // Table columns. Each entry: header text, cell class, and the function that fills the cell.
   // The one link in the table: the reference opens the folder that holds the row's files.
+  // The type code inside the reference (its own dash-separated part) takes the type colour.
+  // The text stays the same; only that part is wrapped in a coloured span.
   function refCell(r) {
     var cell = el("div");
     var main = folderLink(r[0] || "Open folder", r[7], rowFolderUrl(r));
     main.className = "ref-main";
+    if (r[0]) {
+      main.textContent = "";
+      var parts = r[0].split("-");
+      for (var p = 0; p < parts.length; p++) {
+        if (p > 0) { main.appendChild(document.createTextNode("-")); }
+        var isType = parts[p] === r[2] && COLORS.hasOwnProperty(r[2]);
+        main.appendChild(isType ? el("span", "tk tk-" + r[2], parts[p]) : document.createTextNode(parts[p]));
+      }
+    }
     cell.appendChild(main);
     return cell;
+  }
+
+  // Discipline pill: the discipline colour when the code is one of the known five.
+  function discPill(code) {
+    var known = DISC_COLORS.hasOwnProperty(code);
+    return pill(code, known ? "p-disc d-" + code : "p-disc");
   }
 
   // Status: CLOSED takes the row's CODE colour (C red, B green, D grey); a blank or other code
@@ -978,7 +1029,7 @@ SCRIPT = r"""
     revision: ["Revision No.", "c-rev", function (r) { return r[13] || EMPTY; }],
     title: ["Title", "c-desc", function (r) { return r[1] || EMPTY; }],
     manufacture: ["Manufacture", "c-man", function (r) { return r[14] || EMPTY; }],
-    discipline: ["Discipline", "c-disc", function (r) { return r[3] ? pill(r[3], "p-disc") : EMPTY; }],
+    discipline: ["Discipline", "c-disc", function (r) { return r[3] ? discPill(r[3]) : EMPTY; }],
     received: ["Received Date", "c-date", function (r) { return r[4] || EMPTY; }],
     sent: ["MODIFIED DATE", "c-date", function (r) { return r[5] || EMPTY; }],
     duration: ["Duration", "c-date", function (r) { return r[15] || EMPTY; }],
@@ -1152,21 +1203,25 @@ SCRIPT = r"""
 """
 
 
-def chip(attr, value, label, key, title="", pressed=False):
-    """A filter button; key names the count it shows (data-n), '' for none."""
+def chip(attr, value, label, key, title="", pressed=False, extra=""):
+    """A filter button; key names the count it shows (data-n), '' for none. extra adds classes."""
     count = f'<span class="n" data-n="{esc(key)}">0</span>' if key else ""
     ttl = f' title="{esc(title)}"' if title else ""
-    return (f'<button type="button" class="chip" {attr}="{esc(value)}" '
+    cls = "chip" + (f" {extra}" if extra else "")
+    return (f'<button type="button" class="{cls}" {attr}="{esc(value)}" '
             f'aria-pressed="{"true" if pressed else "false"}"{ttl}>{esc(label)}{count}</button>')
 
 
 def render_page(totals, generated_text, logo_b64):
     display = TYPE_ORDER + [OTHER]
     type_chips = chip("data-type-btn", "All", "All Types", "T:All", pressed=True) + "".join(
-        chip("data-type-btn", code, code, f"T:{code}", TYPE_LABELS.get(code, code))
+        chip("data-type-btn", code, code, f"T:{code}", TYPE_LABELS.get(code, code),
+             extra=f"ct-{code}")
         for code in display)
     disc_chips = chip("data-disc-btn", "All", "All", "D:All", pressed=True) + "".join(
-        chip("data-disc-btn", d, d, f"D:{d}", DISC.get(d, d)) for d in DISC_ORDER)
+        chip("data-disc-btn", d, d, f"D:{d}", DISC.get(d, d), extra=f"cd-{d}") for d in DISC_ORDER)
+    script_text = SCRIPT.replace("__TYPE_COLORS__", json.dumps(TYPE_COLORS)).replace(
+        "__DISC_COLORS__", json.dumps(DISC_COLORS))
     t = totals
     totals_text = (f"{t['rows']:,} rows · {t['files']:,} files · {t['folders']:,} folders · "
                    f"{t['titled_rows']:,} with a sheet title · {t['untitled_rows']:,} without")
@@ -1179,7 +1234,7 @@ def render_page(totals, generated_text, logo_b64):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
 <title>CAIRO GATE DASHBOARD</title>
-<style>{CSS}</style>
+<style>{CSS}{colour_css()}</style>
 </head>
 <body>
 <header class="top">
@@ -1236,7 +1291,7 @@ def render_page(totals, generated_text, logo_b64):
   <p>DOC documents, MAR material approvals, MIR material inspection requests, RFA requests for approval, RFI requests for information, SHD shop drawings, WIR work inspection requests, ASB as built, LTR letters, TRN transmittals, NCR non conformance reports, JSI job site instructions, CPR change requests, SNA start new activity, RFC requests for change.</p>
   <p>STR structural, ARC architectural, ELEC electrical, MEC mechanical, SUR survey.</p>
 </footer>
-<script>{SCRIPT}</script>
+<script>{script_text}</script>
 </body>
 </html>
 '''
