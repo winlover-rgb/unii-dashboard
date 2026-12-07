@@ -733,7 +733,7 @@ def build_json(model, generated_at, folder_info):
     folder_index = FolderTable(folder_info)
     rows = [row_list(r, folder_index.get(r["folder_id"])) for r in model["rows"]]
     return {
-        "title": "CAIRO GATE DASHBOARD",
+        "title": "CAIRO GATE ALL LOGS",
         "archive_url": ARCHIVE_URL,
         "folder_url": FOLDER_URL,
         "generated_at": generated_at,
@@ -766,7 +766,7 @@ body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--f
 .logo { display: block; width: min(100%, 200px); height: auto; }
 .title-link { display: block; color: inherit; text-decoration: none; }
 .title-link:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
-h1 { margin: 10px 0 0; font-size: 1.8rem; line-height: 1.05; font-weight: 700; letter-spacing: .02em; text-transform: uppercase; overflow-wrap: anywhere; }
+h1 { margin: 10px 0 0; font-size: 1.8rem; line-height: 1.05; font-weight: 700; letter-spacing: .02em; text-transform: uppercase; overflow-wrap: anywhere; text-align: center; }
 .updated { margin: 8px 0 0; color: var(--muted); font-size: .9rem; }
 .totals { margin: 4px 0 0; color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; }
 .tools { flex: 1 1 320px; min-width: 0; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: flex-end; }
@@ -1233,14 +1233,14 @@ def render_page(totals, generated_text, logo_b64):
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
-<title>CAIRO GATE DASHBOARD</title>
+<title>CAIRO GATE ALL LOGS</title>
 <style>{CSS}{colour_css()}</style>
 </head>
 <body>
 <header class="top">
   <div class="brand">
     {logo}
-    <a class="title-link" href="{esc(ARCHIVE_URL)}" target="_blank" rel="noopener"><h1>CAIRO GATE DASHBOARD</h1></a>
+    <a class="title-link" href="{esc(ARCHIVE_URL)}" target="_blank" rel="noopener"><h1>CAIRO GATE ALL LOGS</h1></a>
     <p class="updated">Last updated: {esc(generated_text)}</p>
     <p class="totals">{esc(totals_text)}</p>
   </div>
