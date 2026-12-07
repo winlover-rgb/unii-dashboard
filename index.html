@@ -84,6 +84,7 @@ main { padding: 0 0 16px; }
 .s-closed-pill { color: #a51b25; border-color: #e7a3a8; background: #fdf1f2; }
 .k-c { color: #a51b25; border-color: #e7a3a8; background: #fdf1f2; }
 .k-b { color: #1e6b35; border-color: #9fd3ad; background: #e6f5ea; }
+.k-d { color: #4a4f4c; border-color: #9aa09c; background: #eef0ed; }
 .s-recv-pill { color: #7a5a00; border-color: #e8cf6a; background: #fff6d6; }
 .t-title { display: block; font-weight: 600; }
 .t-date { display: block; margin-top: 3px; color: var(--muted); font-size: .8rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -168,7 +169,7 @@ main { padding: 0 0 16px; }
 <footer class="legend">
   <p>Only cards with a row in the material or work inspection logs are shown. Record Number: the record number of the log row with the same reference; empty when the card has no log row. Reference Number: the reference from the log, or from the file name when the log does not have it. Click it to open the folder with the files. Title: the sheet title, or the file name. Received Date: the creation date of the title file, or the log's date when there is no file date. Sent Date: the creation date of the reply file, or the log's date when there is no file date.</p>
   <p>Status: CLOSED when there is a reply, WAITING when there is none. When the log has a status it is used: Close, CLOSE and Closed show as CLOSED, W and Open as WAITING, and Contractor_Revision and Terminated are shown as the log has them.</p>
-  <p>MAR material approvals show the material columns (manufacture, discipline, duration, CODE). WIR work inspection requests and the other types show revision and duration only where the log has them. CODE is on every table: C in red, B in green, other codes as the log has them.</p>
+  <p>MAR material approvals show the material columns (manufacture, discipline, duration, CODE). WIR work inspection requests and the other types show revision and duration only where the log has them. CODE is on every table: C in red, B in green, D in grey, other codes as the log has them.</p>
   <p>DOC documents, MAR material approvals, MIR material inspection requests, RFA requests for approval, RFI requests for information, SHD shop drawings, WIR work inspection requests, ASB as built, LTR letters, TRN transmittals, NCR non conformance reports, JSI job site instructions, CPR change requests, SNA start new activity, RFC requests for change.</p>
   <p>STR structural, ARC architectural, ELEC electrical, MEC mechanical, SUR survey.</p>
 </footer>
@@ -272,12 +273,13 @@ main { padding: 0 0 16px; }
     return pill(r[12] || EMPTY, cls);
   }
 
-  // CODE: C in red, B in green (any case, spaces ignored). Other codes and blanks stay plain.
+  // CODE: C in red, B in green, D in grey (any case, spaces ignored). Other codes and blanks stay plain.
   function codeCell(r) {
     var raw = r[16] || "";
     var code = raw.trim().toUpperCase();
     if (code === "C") { return pill(raw.trim(), "k-c"); }
     if (code === "B") { return pill(raw.trim(), "k-b"); }
+    if (code === "D") { return pill(raw.trim(), "k-d"); }
     return raw || EMPTY;
   }
 
