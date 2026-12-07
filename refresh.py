@@ -121,7 +121,7 @@ ROW_FIELDS = ["code", "title", "type", "disc", "received", "sent", "folder", "na
 # Log columns that a non-material table shows only when the log has them.
 LOG_OPTIONAL = {"revision": "revision", "duration": "duration", "code": "approval_code"}
 # Status labels from the logs that are kept as the log has them (not CLOSED or WAITING).
-LOG_STATUS_CLOSED = {"CLOSE", "CLOSED"}
+LOG_STATUS_CLOSED = {"CLOSE", "CLOSED", "RFI_CLOSE"}
 LOG_STATUS_WAITING = {"W", "WAITING", "OPEN"}
 
 
@@ -316,14 +316,14 @@ def load_log_rows():
     return rows
 
 
-LOG_REF = re.compile(r"-((?:MAR|WIR)-[A-Z0-9-]*?\d{5})(-\d{2})?$")
+LOG_REF = re.compile(r"-((?:MAR|WIR|MIR|RFA|RFI|SHD|ASB|DOC)-[A-Z0-9-]*?\d{5})(-\d{2})?$")
 
 
 def log_keys(ref):
     """(full key, number key) of a reference, without the company prefix.
 
     full key keeps the revision: MAR-MEC-00016-01. number key drops it: MAR-MEC-00016.
-    Both are '' when the reference is not a MAR or WIR reference.
+    Both are '' when the reference is not a reference of a logged type.
     """
     m = LOG_REF.search(ref or "")
     if not m:
@@ -503,6 +503,8 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
             used_logs.add(id(log))
         log = log or {}
         code = log.get("ref") or (hit["ref"] if hit else ref_in_name)
+        # Dates come from the archive first (the title file's creation date for Received,
+        # the reply file's for Sent). The log's date is used only where there is no archive date.
         recv_card = fmt_date(received["created"])
         sent_card = fmt_date(link["created"]) if is_reply else ""
         status = log_status(log.get("status")) or ("CLOSED" if is_reply else "WAITING")
@@ -517,8 +519,8 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
             "log": bool(log),
             "reply": is_reply,
             "record": log.get("record") or code or "",
-            "received": log.get("received") or recv_card,
-            "sent": log.get("sent") or sent_card,
+            "received": recv_card or fmt_date(log.get("received")),
+            "sent": sent_card or fmt_date(log.get("sent")),
             "status": status,
             "revision": log.get("revision") or revision_of(code),
             "manufacture": log.get("manufacture", ""),
@@ -1103,7 +1105,7 @@ def render_page(totals, generated_text, logo_b64):
 </main>
 <noscript><p class="status">The table needs JavaScript to show.</p></noscript>
 <footer class="legend">
-  <p>Record Number: the record number from the log, or the reference when the log has none. Reference Number: the reference from the log, or from the file name when the log does not have it. Title: the sheet title, or the file name. Received Date: from the log, or the file's creation date. Sent Date: from the log, or the reply file's creation date.</p>
+  <p>Record Number: the record number from the log, or the reference when the log has none. Reference Number: the reference from the log, or from the file name when the log does not have it. Title: the sheet title, or the file name. Received Date: the creation date of the title file, or the log's date when there is no file date. Sent Date: the creation date of the reply file, or the log's date when there is no file date.</p>
   <p>Status: CLOSED when there is a reply, WAITING when there is none. When the log has a status it is used: Close, CLOSE and Closed show as CLOSED, W and Open as WAITING, and Contractor_Revision and Terminated are shown as the log has them.</p>
   <p>MAR material approvals show the material columns (manufacture, discipline, duration, CODE). WIR work inspection requests and the other types show revision, duration and CODE only where the log has them.</p>
   <p>DOC documents, MAR material approvals, MIR material inspection requests, RFA requests for approval, RFI requests for information, SHD shop drawings, WIR work inspection requests, ASB as built, LTR letters, TRN transmittals, NCR non conformance reports, JSI job site instructions, CPR change requests, SNA start new activity, RFC requests for change.</p>

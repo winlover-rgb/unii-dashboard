@@ -5,8 +5,11 @@ Run with:  python3 -I log_sheets.py PATH [PATH ...]
 
 Each PATH is one log workbook (.xlsx or .xlsm). The workbook is opened read only (no macros
 run). Every sheet is read by its header names, not by position: the header row is the first
-row that has the "Reference" heading (row 3 in the MAR log, row 7 in the WIR logs). Rows whose
-reference is a MAR or WIR card reference are kept; blank rows and other rows are skipped.
+row that has the "Reference" heading (row 3 in the MAR log, row 2 or 7 in the others). Rows whose
+reference is a card reference of a logged type (LOG_TYPES) are kept; blank rows and other rows
+are skipped. The logs are: MAR (material approvals), WIR (work inspection requests), MIR (material
+inspection requests), RFA, RFI, SHD (shop drawings), ASB (as built) and DOC (documents, including
+the JLL sheet).
 
 Writes log_rows.json next to this file: one entry per log row with the record number, the
 reference (cleaned, revision kept when the log has one), revision, title, manufacture,
@@ -27,20 +30,23 @@ OUT = os.path.join(HERE, "log_rows.json")
 
 # Reference on a log row: the revision is optional (WIR logs leave it out).
 REF = re.compile(r"CG-PK31A-INN-[A-Z0-9-]*?\d{5}(?:-\d{2})?(?!\d)")
-LOG_TYPES = {"MAR", "WIR"}
+LOG_TYPES = {"MAR", "WIR", "MIR", "RFA", "RFI", "SHD", "ASB", "DOC"}
 
 # Header names (upper case, spaces collapsed) for each field, in the order tried.
 HEADERS = {
-    "record": ["RECORD NUMBER", "NO."],
+    # "0" is the first heading of the DOC Uni sheet, where the numbers 1, 2, ... sit.
+    "record": ["RECORD NUMBER", "NO.", "0"],
     "reference": ["REFERENCE NUMBER", "REF.", "REF"],
     "revision": ["REVISION NO.", "REV."],
     "title": ["TITLE", "SUBJECT"],
     "manufacture": ["MANUFACTURE"],
     "discipline": ["DISCIPLINE"],
-    "received": ["RECEIVED DATE", "RECEIVE DATE"],
-    "sent": ["SENT DATE", "SEND DATE", "DATE SENT", "REPLY DATE"],
+    "trade": ["TRADE"],
+    # "RECIVED DATE" (ASB), "CREATION DA" (RFI) are the headings as written in those logs.
+    "received": ["RECEIVED DATE", "RECEIVE DATE", "RECIVED DATE", "CREATION DA", "CREATION DATE"],
+    "sent": ["SENT DATE", "SENT DAT", "SEND DATE", "DATE SENT", "REPLY DATE"],
     "duration": ["DURATION"],
-    "code": ["CODE"],
+    "code": ["CODE", "C0DE"],
     "status": ["STATUS"],
 }
 
@@ -79,10 +85,16 @@ def text_of(value):
 
 
 def find_header(rows):
-    """(row index, {field: column index}) for the header row of one sheet, or None."""
+    """(row index, {field: column index}) for the header row of one sheet, or None.
+
+    The header row has the reference heading and either a status or a title heading (the
+    ASB log has no status column).
+    """
     for i, row in enumerate(rows[:20]):
         names = [norm(c) for c in row]
-        if not any(opt in names for opt in HEADERS["reference"]) or "STATUS" not in names:
+        if not any(opt in names for opt in HEADERS["reference"]):
+            continue
+        if "STATUS" not in names and not any(opt in names for opt in HEADERS["title"]):
             continue
         cols = {}
         for field, options in HEADERS.items():
@@ -104,7 +116,11 @@ def read_book(path):
             notes.append(f"{ws.title}: no reference header, skipped")
             continue
         hi, cols = found
-        if "title" not in cols and "revision" in cols:
+        if "title" not in cols and "trade" in cols:
+            # The DOC Uni sheet has the subject itself as the heading of the column after Trade.
+            cols["title"] = cols["trade"] + 1
+            notes.append(f"{ws.title}: title is the column after Trade")
+        elif "title" not in cols and "revision" in cols:
             # The Mech sheet has the subject itself as the heading of the column after Rev.
             cols["title"] = cols["revision"] + 1
             notes.append(f"{ws.title}: title is the column after Rev.")
