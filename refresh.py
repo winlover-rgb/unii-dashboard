@@ -115,6 +115,12 @@ DISC = {"STR": "Structural", "ARC": "Architectural", "ELEC": "Electrical", "MEC"
 # Discipline codes as written in the reference numbers.
 DISC_BY_CODE = {"ARC": "ARC", "ELE": "ELEC", "ELEC": "ELEC", "MEC": "MEC", "ME": "MEC",
                 "SU": "SUR", "SUR": "SUR", "ST": "STR", "STR": "STR"}
+# A row stays on the table only when it is in a log workbook and its type and discipline are
+# known. Rows left out are only hidden from the board; nothing is moved or deleted in Drive.
+KNOWN_TYPES = set(TYPE_ORDER) | {"CRFI"}
+KNOWN_DISC = set(DISC_ORDER)
+# The board is not published when fewer rows than this would be left.
+MIN_ROWS_LEFT = 1000
 
 # Field order of one row in data.json "rows" (kept short to keep the file small).
 ROW_FIELDS = ["code", "title", "type", "disc", "received", "sent", "folder", "name", "file_id",
@@ -534,7 +540,8 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
             "match": how,
             "log": bool(log),
             "reply": is_reply,
-            "record": log.get("record") or code or "",
+            # Only the matched log row's Record Number; empty when the card has no log row.
+            "record": log.get("record", ""),
             "received": recv_card or fmt_date(log.get("received")),
             "sent": sent_card or fmt_date(log.get("sent")),
             "status": status,
@@ -547,6 +554,14 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
             "others": [(o["name"], o["id"]) for o in others],
         })
     rows.sort(key=lambda r: (r["path"], r["name"]))
+
+    # Only rows in a log workbook with a known type and discipline stay on the table.
+    rows_before = len(rows)
+    removed_not_logged = sum(1 for r in rows if not r["log"])
+    removed_unknown = sum(1 for r in rows if r["log"] and
+                          (r["type"] not in KNOWN_TYPES or (r["disc"] and r["disc"] not in KNOWN_DISC)))
+    rows = [r for r in rows if r["log"] and r["type"] in KNOWN_TYPES
+            and (not r["disc"] or r["disc"] in KNOWN_DISC)]
 
     by_type = {}
     for r in rows:
@@ -601,6 +616,9 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
         "log_matched_rows": sum(1 for r in rows if r["log"]),
         "log_unused_rows": len(log_rows) - len(used_logs),
         "rows_closed": sum(1 for r in rows if r["status"] == "CLOSED"),
+        "rows_before_removal": rows_before,
+        "rows_removed_not_in_log": removed_not_logged,
+        "rows_removed_unknown_type": removed_unknown,
     })
     return {"types": types, "by_type": by_type, "rows": rows, "totals": totals,
             "optional": optional}
@@ -717,14 +735,16 @@ main { padding: 0 0 16px; }
 .board td { padding: 10px; border-bottom: 1px solid var(--line); vertical-align: top; text-align: left; overflow-wrap: anywhere; }
 .board .c-num { width: 3.5rem; color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
 .board .c-disc, .board .c-status, .board .c-date, .board .c-rev, .board .c-code, .board .c-man { white-space: nowrap; }
-.board .c-rec { color: var(--muted); font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.board .c-rec { width: 1%; color: var(--muted); font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.board th.c-rec, .board th.c-rev { white-space: normal; }
+.board .c-rev { width: 1%; }
 .board .c-ref { min-width: 15rem; }
-.board .c-desc { min-width: 16rem; }
+.board .c-desc { min-width: 10rem; }
 .board .c-desc, .board .c-ref { overflow-wrap: anywhere; }
 .pill { display: inline-block; padding: 2px 8px; border: 1px solid; border-radius: 6px; font-size: .8rem; font-weight: 700; letter-spacing: .03em; white-space: nowrap; }
 .p-disc { color: var(--ink); border-color: #9aa09c; background: var(--surface); }
 .p-type { color: var(--accent); border-color: #e7a3a8; background: #fdf1f2; }
-.s-sent-pill { color: #1e6b35; border-color: #9fd3ad; background: #e6f5ea; }
+.s-closed-pill { color: #a51b25; border-color: #e7a3a8; background: #fdf1f2; }
 .k-c { color: #a51b25; border-color: #e7a3a8; background: #fdf1f2; }
 .k-b { color: #1e6b35; border-color: #9fd3ad; background: #e6f5ea; }
 .s-recv-pill { color: #7a5a00; border-color: #e8cf6a; background: #fff6d6; }
@@ -856,7 +876,7 @@ SCRIPT = r"""
   }
 
   function statusCell(r) {
-    var cls = r[12] === "CLOSED" ? "s-sent-pill" : (r[12] === "WAITING" ? "s-recv-pill" : "p-disc");
+    var cls = r[12] === "CLOSED" ? "s-closed-pill" : (r[12] === "WAITING" ? "s-recv-pill" : "p-disc");
     return pill(r[12] || EMPTY, cls);
   }
 
@@ -904,7 +924,7 @@ SCRIPT = r"""
   function showHead(cols) {
     var tr = el("tr");
     for (var c = 0; c < cols.length; c++) {
-      var th = el("th", "", COL[cols[c]][0]);
+      var th = el("th", COL[cols[c]][1], COL[cols[c]][0]);
       th.setAttribute("scope", "col");
       tr.appendChild(th);
     }
@@ -1138,7 +1158,7 @@ def render_page(totals, generated_text, logo_b64):
 </main>
 <noscript><p class="status">The table needs JavaScript to show.</p></noscript>
 <footer class="legend">
-  <p>Record Number: the record number from the log, or the reference when the log has none. Reference Number: the reference from the log, or from the file name when the log does not have it. Click it to open the folder with the files. Title: the sheet title, or the file name. Received Date: the creation date of the title file, or the log's date when there is no file date. Sent Date: the creation date of the reply file, or the log's date when there is no file date.</p>
+  <p>Only cards with a row in the material or work inspection logs are shown. Record Number: the record number of the log row with the same reference; empty when the card has no log row. Reference Number: the reference from the log, or from the file name when the log does not have it. Click it to open the folder with the files. Title: the sheet title, or the file name. Received Date: the creation date of the title file, or the log's date when there is no file date. Sent Date: the creation date of the reply file, or the log's date when there is no file date.</p>
   <p>Status: CLOSED when there is a reply, WAITING when there is none. When the log has a status it is used: Close, CLOSE and Closed show as CLOSED, W and Open as WAITING, and Contractor_Revision and Terminated are shown as the log has them.</p>
   <p>MAR material approvals show the material columns (manufacture, discipline, duration, CODE). WIR work inspection requests and the other types show revision and duration only where the log has them. CODE is on every table: C in red, B in green, other codes as the log has them.</p>
   <p>DOC documents, MAR material approvals, MIR material inspection requests, RFA requests for approval, RFI requests for information, SHD shop drawings, WIR work inspection requests, ASB as built, LTR letters, TRN transmittals, NCR non conformance reports, JSI job site instructions, CPR change requests, SNA start new activity, RFC requests for change.</p>
@@ -1181,6 +1201,10 @@ def main(argv=None):
     folder_paths = [p for p, _, _ in folders]
     folder_info = {fid: (path[-1], parent) for path, fid, parent in folders}
     model = build_model(files, folder_paths, sheet_titles, log_rows)
+    if model["totals"]["rows"] < MIN_ROWS_LEFT:
+        print(f"Refresh stopped, existing board kept: only {model['totals']['rows']} rows would be "
+              f"left on the table (the minimum is {MIN_ROWS_LEFT}).", file=sys.stderr)
+        return 1
     generated_text = now.strftime("%Y-%m-%d %H:%M UTC")
     generated_at = now.isoformat().replace("+00:00", "Z")
 
@@ -1210,6 +1234,10 @@ def main(argv=None):
           f"Per type: {per_type or 'none'}.")
     print(f"Log rows: {tot['log_rows']}, cards with a log row: {tot['log_matched_rows']}, "
           f"log rows without a card: {tot['log_unused_rows']}, closed rows: {tot['rows_closed']}.")
+    print(f"Table: {tot['rows_before_removal']} rows before removal, "
+          f"{tot['rows_removed_not_in_log']} removed (not in a log workbook), "
+          f"{tot['rows_removed_unknown_type']} removed (unknown type or discipline), "
+          f"{tot['rows']} rows left.")
     return 0
 
 
