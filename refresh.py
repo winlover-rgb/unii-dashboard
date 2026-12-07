@@ -485,10 +485,13 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
     for f in kept:
         groups.setdefault((f["folder_id"], base_name(f["name"])), []).append(f)
 
-    # (link file, title, is a reply, other files, received file)
+    # (link file, title, is a reply, other files, received file, UNII file's creation date)
+    # The Modified date is the creation date of the UNII-prefixed file in the same group
+    # (the newest one when there are several); '' when the group has no UNII-prefixed file.
     picked = []
     for (_folder, base), items in groups.items():
         reply_files = [i for i in items if is_unii(i["name"])]
+        unii_created = max((i["created"] or "" for i in reply_files), default="")
         if len(items) >= 2 and len(reply_files) == 1:
             # The UNII-prefixed file is the reply and holds the first link. The other
             # file(s) with the same base name are the title file(s), plain text only at the
@@ -496,22 +499,22 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
             reply = reply_files[0]
             title_items = sorted((i for i in items if i is not reply), key=lambda i: i["name"])
             received = min(title_items, key=lambda i: (i["created"], i["name"]))
-            picked.append((reply, base, True, title_items, received))
+            picked.append((reply, base, True, title_items, received, unii_created))
         elif len(items) >= 2:
             # same base name in the same folder (e.g. a PDF and a ZIP): one row.
             # Link the PDF if there is one, otherwise the first file; the rest follow.
             link_item = min(items, key=lambda i: (not i["name"].lower().endswith(".pdf"), i["name"]))
             others = sorted((i for i in items if i is not link_item), key=lambda i: i["name"])
-            picked.append((link_item, base, False, others, link_item))
+            picked.append((link_item, base, False, others, link_item, unii_created))
         else:
             # a file with no partner keeps its own row, with its own name as the title
             only = items[0]
-            picked.append((only, only["name"], False, [], only))
+            picked.append((only, only["name"], False, [], only, unii_created))
 
     log_index = index_log(log_rows)
     used_logs = set()
     rows = []
-    for link, file_title, is_reply, others, received in picked:
+    for link, file_title, is_reply, others, received, unii_created in picked:
         path = tuple(link["path"])
         ref_in_name = card_ref(link["name"])
         # A row whose reference is on the sheet shows the sheet's title and the sheet's
@@ -525,9 +528,10 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
         log = log or {}
         code = log.get("ref") or (hit["ref"] if hit else ref_in_name)
         # Dates come from the archive first (the title file's creation date for Received,
-        # the reply file's for Sent). The log's date is used only where there is no archive date.
+        # the UNII reply file's creation date for Modified). The log's date is used only
+        # where the group has no UNII file.
         recv_card = fmt_date(received["created"])
-        sent_card = fmt_date(link["created"]) if is_reply else ""
+        sent_card = fmt_date(unii_created)
         status = log_status(log.get("status")) or ("CLOSED" if is_reply else "WAITING")
         rows.append({
             "path": path,
@@ -871,18 +875,27 @@ SCRIPT = r"""
     return cell;
   }
 
+  // Status: CLOSED takes the row's CODE colour (C red, B green, D grey); a blank or other code
+  // keeps the CLOSED red. WAITING is yellow.
   function statusCell(r) {
-    var cls = r[12] === "CLOSED" ? "s-closed-pill" : (r[12] === "WAITING" ? "s-recv-pill" : "p-disc");
+    var code = (r[16] || "").trim().toUpperCase();
+    if (r[12] === "CLOSED") {
+      var closedCls = code === "B" ? "k-b" : (code === "D" ? "k-d" : (code === "C" ? "k-c" : "s-closed-pill"));
+      return pill(r[12], closedCls);
+    }
+    var cls = r[12] === "WAITING" ? "s-recv-pill" : "p-disc";
     return pill(r[12] || EMPTY, cls);
   }
 
-  // CODE: C in red, B in green, D in grey (any case, spaces ignored). Other codes and blanks stay plain.
+  // CODE: C in red, B in green, D in grey (any case, spaces ignored). W, and a WAITING row with no
+  // code, shows a yellow W. Other codes and blanks stay plain.
   function codeCell(r) {
     var raw = r[16] || "";
     var code = raw.trim().toUpperCase();
     if (code === "C") { return pill(raw.trim(), "k-c"); }
     if (code === "B") { return pill(raw.trim(), "k-b"); }
     if (code === "D") { return pill(raw.trim(), "k-d"); }
+    if (code === "W" || (code === "" && r[12] === "WAITING")) { return pill("W", "s-recv-pill"); }
     return raw || EMPTY;
   }
 
@@ -894,7 +907,7 @@ SCRIPT = r"""
     manufacture: ["Manufacture", "c-man", function (r) { return r[14] || EMPTY; }],
     discipline: ["Discipline", "c-disc", function (r) { return r[3] ? pill(r[3], "p-disc") : EMPTY; }],
     received: ["Received Date", "c-date", function (r) { return r[4] || EMPTY; }],
-    sent: ["Sent Date", "c-date", function (r) { return r[5] || EMPTY; }],
+    sent: ["MODIFIED DATE", "c-date", function (r) { return r[5] || EMPTY; }],
     duration: ["Duration", "c-date", function (r) { return r[15] || EMPTY; }],
     approval_code: ["CODE", "c-code", codeCell],
     status: ["Status", "c-status", statusCell]
@@ -1144,9 +1157,9 @@ def render_page(totals, generated_text, logo_b64):
 </main>
 <noscript><p class="status">The table needs JavaScript to show.</p></noscript>
 <footer class="legend">
-  <p>Only cards with a row in the material or work inspection logs are shown. Record Number: the record number of the log row with the same reference; empty when the card has no log row. Reference Number: the reference from the log, or from the file name when the log does not have it. Click it to open the folder with the files. Title: the sheet title, or the file name. Received Date: the creation date of the title file, or the log's date when there is no file date. Sent Date: the creation date of the reply file, or the log's date when there is no file date.</p>
-  <p>Status: CLOSED when there is a reply, WAITING when there is none. When the log has a status it is used: Close, CLOSE and Closed show as CLOSED, W and Open as WAITING, and Contractor_Revision and Terminated are shown as the log has them.</p>
-  <p>MAR material approvals show the material columns (manufacture, discipline, duration, CODE). WIR work inspection requests and the other types show revision and duration only where the log has them. CODE is on every table: C in red, B in green, D in grey, other codes as the log has them.</p>
+  <p>Only cards with a row in the material or work inspection logs are shown. Record Number: the record number of the log row with the same reference; empty when the card has no log row. Reference Number: the reference from the log, or from the file name when the log does not have it. Click it to open the folder with the files. Title: the sheet title, or the file name. Received Date: the creation date of the title file, or the log's date when there is no file date. MODIFIED DATE: the creation date of the UNII-named reply file in the same folder, or the log's date when there is no UNII file.</p>
+  <p>Status: CLOSED when there is a reply, WAITING when there is none. When the log has a status it is used: Close, CLOSE and Closed show as CLOSED, W and Open as WAITING, and Contractor_Revision and Terminated are shown as the log has them. CLOSED takes the colour of the row's CODE (red for C, green for B, grey for D; red when the code is blank). WAITING is yellow.</p>
+  <p>MAR material approvals show the material columns (manufacture, discipline, duration, CODE). WIR work inspection requests and the other types show revision and duration only where the log has them. CODE is on every table: C in red, B in green, D in grey, W in yellow (a WAITING row with no code also shows a yellow W), other codes as the log has them.</p>
   <p>DOC documents, MAR material approvals, MIR material inspection requests, RFA requests for approval, RFI requests for information, SHD shop drawings, WIR work inspection requests, ASB as built, LTR letters, TRN transmittals, NCR non conformance reports, JSI job site instructions, CPR change requests, SNA start new activity, RFC requests for change.</p>
   <p>STR structural, ARC architectural, ELEC electrical, MEC mechanical, SUR survey.</p>
 </footer>
