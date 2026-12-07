@@ -2,3 +2,4 @@ __pycache__/
 *.tmp
 sheet_titles.json
 log_rows.json
+sources/

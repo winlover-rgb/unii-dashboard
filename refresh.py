@@ -511,8 +511,21 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
             only = items[0]
             picked.append((only, only["name"], False, [], only, unii_created))
 
-    log_index = index_log(log_rows)
+    # The document register rows (source "register") give the CS record number of a reference.
+    # They fill in the log only where no other log row has the reference (match_log first).
+    reg_exact = {}
+    for e in log_rows:
+        if e.get("source") == "register":
+            reg_exact.setdefault(e.get("ref", ""), []).append(e)
+    for ref, entries in reg_exact.items():
+        entries.sort(key=lambda e: e["record"])
+        unique = {}
+        for e in entries:
+            unique.setdefault(e["record"], e)
+        reg_exact[ref] = list(unique.values())
+    log_index = index_log([e for e in log_rows if e.get("source") != "register"])
     used_logs = set()
+    cards_seen = set()
     rows = []
     for link, file_title, is_reply, others, received, unii_created in picked:
         path = tuple(link["path"])
@@ -522,7 +535,12 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
         hit, how = find_title(ref_in_name, exact, by_number)
         # The material and work inspection logs give the record, reference, dates, status
         # and the other columns. Where the log has no value, the file's own date is used.
+        cards_seen.add(ref_in_name)
         log = match_log(ref_in_name, log_index)
+        from_reg = False
+        if not log and reg_exact.get(ref_in_name):
+            log = reg_exact[ref_in_name][0]
+            from_reg = True
         if log:
             used_logs.add(id(log))
         log = log or {}
@@ -556,7 +574,10 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
             "type": type_of(code, path),
             "disc": disc_of(code, path[1:2]),
             "others": [(o["name"], o["id"]) for o in others],
+            "card_ref": ref_in_name,
+            "from_reg": from_reg,
         })
+    rows, reg_added = apply_register(rows, reg_exact)
     rows.sort(key=lambda r: (r["path"], r["name"]))
 
     # Only rows in a log workbook with a known type and discipline stay on the table.
@@ -566,6 +587,11 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
                           (r["type"] not in KNOWN_TYPES or (r["disc"] and r["disc"] not in KNOWN_DISC)))
     rows = [r for r in rows if r["log"] and r["type"] in KNOWN_TYPES
             and (not r["disc"] or r["disc"] in KNOWN_DISC)]
+    reg_showing = sum(1 for r in rows if r["card_ref"] in reg_exact
+                      and r["record"] in {e["record"] for e in reg_exact[r["card_ref"]]})
+    for r in rows:
+        r.pop("card_ref", None)
+        r.pop("from_reg", None)
 
     by_type = {}
     for r in rows:
@@ -612,6 +638,9 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
     # Which optional columns (revision, duration, CODE) each log type has, for the tables.
     have = {}
     for e in log_rows:
+        if e.get("source") == "register":
+            # The register's own columns do not add columns to the log tables.
+            continue
         cols = have.setdefault(e.get("type", ""), set())
         cols.update(LOG_OPTIONAL[k] for k in e.get("has", []) if k in LOG_OPTIONAL)
     optional = {t: [f for f in LOG_OPTIONAL.values() if f in cols] for t, cols in have.items()}
@@ -623,9 +652,48 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
         "rows_before_removal": rows_before,
         "rows_removed_not_in_log": removed_not_logged,
         "rows_removed_unknown_type": removed_unknown,
+        "register_rows": sum(len(v) for v in reg_exact.values()),
+        "register_refs": len(reg_exact),
+        "register_refs_with_file": sum(1 for k in reg_exact if k in cards_seen),
+        "register_refs_without_file": sum(1 for k in reg_exact if k not in cards_seen),
+        "register_rows_showing_cs": reg_showing,
+        "register_rows_added": reg_added,
     })
     return {"types": types, "by_type": by_type, "rows": rows, "totals": totals,
             "optional": optional}
+
+
+def apply_register(rows, reg_exact):
+    """Give each record number its own row on the references that have register records.
+
+    A reference's rows are its archive file rows, in path and name order. Its record numbers
+    are the record of its other log row first (when it has one and it is not from the
+    register), then the register's CS numbers. Row i takes record i. A record with no row of
+    its own gets a copy of the reference's last row, so every record shows. Rows beyond the
+    record numbers keep the record they had. Returns (rows, number of rows added).
+    """
+    groups = {}
+    for r in rows:
+        if r["card_ref"] in reg_exact:
+            groups.setdefault(r["card_ref"], []).append(r)
+    extra = []
+    for ref, group in groups.items():
+        group.sort(key=lambda r: (r["path"], r["name"]))
+        own = []
+        for r in group:
+            if not r["from_reg"] and r["record"] and r["record"] not in own:
+                own.append(r["record"])
+        cs = [e["record"] for e in reg_exact[ref]]
+        targets = list(dict.fromkeys(own + cs))
+        for r, rec in zip(group, targets):
+            r["record"] = rec
+        for rec in targets[len(group):]:
+            copy = dict(group[-1])
+            copy["others"] = list(group[-1]["others"])
+            copy["record"] = rec
+            copy["from_reg"] = True
+            extra.append(copy)
+    return rows + extra, len(extra)
 
 
 def row_list(r, folder_index):

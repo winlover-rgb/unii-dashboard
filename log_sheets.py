@@ -11,6 +11,12 @@ are skipped. The logs are: MAR (material approvals), WIR (work inspection reques
 inspection requests), RFA, RFI, SHD (shop drawings), ASB (as built) and DOC (documents, including
 the JLL sheet).
 
+The document register (sources/register-04.xlsx, sheet "Download (3)") is read as well, on
+every run, from the file in the sources folder next to this script. It has no header on top:
+its header row is found by name anywhere on the sheet, and only rows whose record number is a
+CS-xxxxx number are kept. Register rows are marked "source": "register" in log_rows.json and
+refresh.py uses them only for the record number and for references that have no other log row.
+
 Writes log_rows.json next to this file: one entry per log row with the record number, the
 reference (cleaned, revision kept when the log has one), revision, title, manufacture,
 discipline, received and sent dates (YYYY-MM-DD or ""), duration, code, status and the
@@ -27,6 +33,10 @@ import openpyxl
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "log_rows.json")
+# The document register copy (read only), read on every run in addition to the PATH arguments.
+REGISTER_SOURCES = [os.path.join(HERE, "sources", "register-04.xlsx")]
+REGISTER_SHEET = "Download (3)"
+REGISTER_RECORD = re.compile(r"CS-\d{5}")
 
 # Reference on a log row: the revision is optional (WIR logs leave it out).
 REF = re.compile(r"CG-PK31A-INN-[A-Z0-9-]*?\d{5}(?:-\d{2})?(?!\d)")
@@ -160,6 +170,85 @@ def read_book(path):
     return out, notes
 
 
+def register_date(value):
+    """A register creation date as YYYY-MM-DD: a real date, or the date part of 'dd/mm/yyyy hh:mm PM'."""
+    if isinstance(value, (datetime.datetime, datetime.date)):
+        return iso_date(value)
+    m = re.match(r"\s*(\d{1,2})/(\d{1,2})/(\d{4})", str(value or ""))
+    if not m:
+        return ""
+    return iso_date(f"{m.group(1)}/{m.group(2)}/{m.group(3)}")
+
+
+def read_register(path):
+    """Rows of the document register sheet, one per CS record number. Read only, no macros.
+
+    The header row is found by its names ("Record Number", "Reference Number", ...) anywhere on
+    the sheet. Rows without a CS record number, or whose reference is not a logged type, are
+    skipped and counted in the notes.
+    """
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    if REGISTER_SHEET not in wb.sheetnames:
+        wb.close()
+        return [], [f"{REGISTER_SHEET}: sheet not found"]
+    rows = [list(r) for r in wb[REGISTER_SHEET].iter_rows(values_only=True)]
+    wb.close()
+    cols = None
+    for row in rows:
+        names = [norm(c) for c in row]
+        if "RECORD NUMBER" in names and any(opt in names for opt in HEADERS["reference"]):
+            cols = {}
+            for field, options in HEADERS.items():
+                for opt in options:
+                    if opt in names:
+                        cols[field] = names.index(opt)
+                        break
+            break
+    if cols is None or "record" not in cols or "reference" not in cols:
+        return [], [f"{REGISTER_SHEET}: no header row found, skipped"]
+    if "title" not in cols:
+        return [], [f"{REGISTER_SHEET}: no title column, skipped"]
+
+    def cell(row, field):
+        c = cols.get(field)
+        if c is None or c >= len(row):
+            return None
+        return row[c]
+
+    out, unusable = [], 0
+    for row in rows:
+        record = text_of(cell(row, "record"))
+        if not REGISTER_RECORD.fullmatch(record):
+            continue
+        ref = clean_ref(cell(row, "reference"))
+        if not ref:
+            unusable += 1
+            continue
+        if ref.split("-")[4] not in LOG_TYPES:
+            continue
+        out.append({
+            "ref": ref,
+            "type": ref.split("-")[4],
+            "sheet": REGISTER_SHEET,
+            "source": "register",
+            "record": record,
+            "revision": "",
+            "title": text_of(cell(row, "title")),
+            "manufacture": "",
+            "discipline": text_of(cell(row, "discipline")),
+            "received": register_date(cell(row, "received")),
+            "sent": "",
+            "duration": "",
+            "code": "",
+            "status": text_of(cell(row, "status")),
+            "has": sorted(cols),
+        })
+    notes = [f"{REGISTER_SHEET}: {len(out)} rows"]
+    if unusable:
+        notes.append(f"{unusable} CS rows with no readable reference, skipped")
+    return out, notes
+
+
 def main(paths):
     if not paths:
         raise SystemExit("Give at least one log workbook path.")
@@ -168,6 +257,12 @@ def main(paths):
         if not os.path.isfile(path):
             raise SystemExit(f"Not a file: {os.path.basename(path)}")
         rows, notes = read_book(path)
+        entries.extend(rows)
+        sources.append({"book": os.path.basename(path), "sheets": notes})
+    for path in REGISTER_SOURCES:
+        if not os.path.isfile(path):
+            raise SystemExit("The document register copy is missing from the sources folder.")
+        rows, notes = read_register(path)
         entries.extend(rows)
         sources.append({"book": os.path.basename(path), "sheets": notes})
     data = {"sources": sources, "rows": entries}
