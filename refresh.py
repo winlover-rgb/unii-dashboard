@@ -791,25 +791,49 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
 MERGE_FIELDS = ("title", "received", "sent", "revision", "manufacture", "duration", "approval_code")
 
 
+def _fold_copies(rows, idxs, keep):
+    """Fold the copies in idxs into rows[keep] and return the indexes of the copies to remove.
+
+    Blank fields on the kept row are filled from the other copies only where those copies agree.
+    The other copies' own files, and the files attached to them, are added to the kept row's files
+    (no file is lost).
+    """
+    kept = rows[keep]
+    members = [rows[i] for i in idxs]
+    for field in MERGE_FIELDS:
+        if not kept[field]:
+            values = {m[field] for m in members if m[field]}
+            if len(values) == 1:
+                kept[field] = values.pop()
+    seen = {kept["file_id"]} | {fid for _name, fid in kept["others"]}
+    for i in idxs:
+        if i == keep:
+            continue
+        m = rows[i]
+        for name, fid in [(m["name"], m["file_id"])] + m["others"]:
+            if fid not in seen:
+                kept["others"].append((name, fid))
+                seen.add(fid)
+    return [i for i in idxs if i != keep]
+
+
 def drop_duplicate_rows(rows):
-    """Keep one row where rows share a reference, a record number and a file name.
+    """Keep one row for each copy of a record. Two kinds of copy are removed.
 
-    The same file can sit in two archive folders (for example an outgoing folder and a revision
-    folder). Each copy got its own row and both were matched to the same log row, so the same
-    record showed twice. Rows with a different record number are never grouped, and the
-    same-record rows with different file names are kept.
+    1. Same reference, record number and file name. The same file can sit in two archive folders
+       (for example an outgoing folder and a revision folder). Each copy got its own row and both
+       were matched to the same log row, so the same record showed twice. In this group the kept
+       row is the one with a reply file, then CLOSED, then the more complete one, then the one whose
+       dates match the log, then the first in path and name order.
+    2. A WAITING copy. Rows with the same reference and record number where exactly one row is
+       CLOSED with a sent date (a reply exists) and every other row is WAITING with no sent date
+       and no reply. The record already has its reply, so the WAITING row is the same record shown
+       again under its own file name. The CLOSED row is kept.
 
-    In a group the kept row is the one with a reply file, then CLOSED, then the more complete one,
-    then the one whose dates match the log, then the first in path and name order. Blank fields
-    are filled from the other rows only where those rows agree, and the other rows' own files and the
-    files attached to them are added to the kept row's files, so no file drops out.
+    Rows with a different record number are never grouped. Groups where every row has a reply, or
+    where the rows do not fit one of the two kinds above, are kept as they are.
     Returns (rows, rows removed, groups with a removal).
     """
-    groups = {}
-    for i, r in enumerate(rows):
-        if r["name"]:
-            groups.setdefault((r["code"], r["record"], r["name"]), []).append(i)
-
     def completeness(r):
         return sum(1 for f in MERGE_FIELDS if r[f])
 
@@ -818,29 +842,36 @@ def drop_duplicate_rows(rows):
 
     drop = set()
     removed_groups = 0
-    for idxs in groups.values():
+
+    file_groups = {}
+    for i, r in enumerate(rows):
+        if r["name"]:
+            file_groups.setdefault((r["code"], r["record"], r["name"]), []).append(i)
+    for idxs in file_groups.values():
         if len(idxs) < 2:
             continue
-        members = [rows[i] for i in idxs]
-        keep = max(range(len(members)), key=lambda p: (
-            members[p]["reply"], members[p]["status"] == "CLOSED", completeness(members[p]),
-            date_matches(members[p]), -p))
-        kept = members[keep]
-        for field in MERGE_FIELDS:
-            if not kept[field]:
-                values = {m[field] for m in members if m[field]}
-                if len(values) == 1:
-                    kept[field] = values.pop()
-        seen = {kept["file_id"]} | {fid for _name, fid in kept["others"]}
-        for p, m in enumerate(members):
-            if p == keep:
-                continue
-            for name, fid in [(m["name"], m["file_id"])] + m["others"]:
-                if fid not in seen:
-                    kept["others"].append((name, fid))
-                    seen.add(fid)
-        drop.update(idxs[p] for p in range(len(idxs)) if p != keep)
+        keep = max(range(len(idxs)), key=lambda p: (
+            rows[idxs[p]]["reply"], rows[idxs[p]]["status"] == "CLOSED", completeness(rows[idxs[p]]),
+            date_matches(rows[idxs[p]]), -p))
+        drop.update(_fold_copies(rows, idxs, idxs[keep]))
         removed_groups += 1
+
+    record_groups = {}
+    for i, r in enumerate(rows):
+        if i not in drop and r["record"]:
+            record_groups.setdefault((r["code"], r["record"]), []).append(i)
+    for idxs in record_groups.values():
+        if len(idxs) < 2:
+            continue
+        closed = [i for i in idxs if rows[i]["status"] == "CLOSED" and rows[i]["sent"]]
+        if len(closed) != 1:
+            continue
+        others = [i for i in idxs if i != closed[0]]
+        if any(rows[i]["status"] != "WAITING" or rows[i]["sent"] or rows[i]["reply"] for i in others):
+            continue
+        drop.update(_fold_copies(rows, idxs, closed[0]))
+        removed_groups += 1
+
     return [r for i, r in enumerate(rows) if i not in drop], len(drop), removed_groups
 
 
