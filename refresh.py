@@ -368,9 +368,92 @@ def index_log(log_rows):
         exact.setdefault(ref, []).append(e)
         fk, nk = log_keys(ref)
         if fk:
+            # The log keeps the revision in its own column, not in the reference, so the
+            # full key is built from that column (a blank revision gives no full key).
+            if not LOG_REF.search(ref).group(2) and str(e.get("revision") or "").strip():
+                fk = nk + "-%02d" % log_rev(e)
             full.setdefault(fk, []).append(e)
             number.setdefault(nk, []).append(e)
+    # A reference can be logged more than once (a first submission, then a later revision
+    # with a new CODE). The newest entry comes first, so the card shows the current CODE.
+    for lookup in (exact, full, number):
+        for hits in lookup.values():
+            hits.sort(key=log_recency, reverse=True)
     return exact, full, number
+
+
+def log_recency(e):
+    """Sort key for a log row: higher revision, then later sent, then later received."""
+    return (log_rev(e), e.get("sent") or "", e.get("received") or "")
+
+
+def log_rev(e):
+    """The revision of a log row as a number (blank is 0)."""
+    try:
+        return int(str(e.get("revision") or "0").strip() or 0)
+    except ValueError:
+        return 0
+
+
+# Reference parts on a file name or a log reference, read loosely: the type, the discipline
+# (ELE and ELEC are the same, ST and STR, ME and MEC, SU and SUR), the number without leading
+# zeros and the revision when there is one. The last reference on the name is used.
+TOL_REF = re.compile(r"-(MAR|WIR|MIR|RFA|RFI|SHD|ASB|DOC)-(?:(SU|SUR|ST|STR|ARC|ELE|ELEC|ME|MEC)-)?"
+                     r"0*(\d{4,6})(?!\d)(?:[ _-]*\(?reply\)?)?(?:[ _-]+(\d{2,3})(?!\d))?", re.IGNORECASE)
+
+
+def tolerant_key(text):
+    """(type, discipline, number, revision) of the last reference in text, or None."""
+    stem = re.sub(r"\.[A-Za-z0-9]{2,4}$", "", text or "")
+    hits = list(TOL_REF.finditer(stem))
+    if not hits:
+        return None
+    m = hits[-1]
+    disc = DISC_BY_CODE.get((m.group(2) or "").upper()) or None
+    rev = int(m.group(4)) if m.group(4) else None
+    return (m.group(1).upper(), disc, int(m.group(3)), rev)
+
+
+def tolerant_index(log_rows):
+    """Lookups by (type, discipline, number) and by (type, number), for tolerant_match."""
+    by_disc, by_num = {}, {}
+    for e in log_rows:
+        k = tolerant_key(e.get("ref", ""))
+        if not k:
+            continue
+        t, d, n, _r = k
+        by_disc.setdefault((t, d, n), []).append(e)
+        by_num.setdefault((t, n), []).append(e)
+    for lookup in (by_disc, by_num):
+        for hits in lookup.values():
+            hits.sort(key=log_recency, reverse=True)
+    return by_disc, by_num
+
+
+def tolerant_match(name, index):
+    """The log row for a file name when the strict reference does not match, or None."""
+    k = tolerant_key(name)
+    if not k:
+        return None
+    t, d, n, r = k
+    by_disc, by_num = index
+    # The discipline must agree. A log row with no discipline (RFI) matches any name's
+    # discipline; a name with no discipline matches the log's rows of that number.
+    if d:
+        cands = by_disc.get((t, d, n), []) + by_disc.get((t, None, n), [])
+    else:
+        cands = by_num.get((t, n), [])
+    cands.sort(key=log_recency, reverse=True)
+    if not cands:
+        return None
+    if r is not None:
+        same = [e for e in cands if log_rev(e) == r]
+        if same:
+            return same[0]
+        earlier = [e for e in cands if log_rev(e) <= r]
+        if earlier:
+            return earlier[0]
+    return cands[0]
 
 
 def match_log(code, index):
@@ -385,10 +468,10 @@ def match_log(code, index):
             return full[fk][0]
         # No row of this revision: take the nearest earlier revision of the document.
         want = int(revision_of(code) or 0)
-        earlier = [e for e in number.get(nk, []) if int(revision_of(e["ref"]) or 0) <= want]
+        earlier = [e for e in number.get(nk, []) if log_rev(e) <= want]
         pool = earlier or number.get(nk, [])
         if pool:
-            return max(pool, key=lambda e: int(revision_of(e["ref"]) or 0))
+            return max(pool, key=log_rev)
         return None
     return hits[0]
 
@@ -533,7 +616,9 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
         for e in entries:
             unique.setdefault(e["record"], e)
         reg_exact[ref] = list(unique.values())
-    log_index = index_log([e for e in log_rows if e.get("source") != "register"])
+    logged = [e for e in log_rows if e.get("source") != "register"]
+    log_index = index_log(logged)
+    tol_index = tolerant_index(logged)
     used_logs = set()
     cards_seen = set()
     rows = []
@@ -546,7 +631,7 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
         # The material and work inspection logs give the record, reference, dates, status
         # and the other columns. Where the log has no value, the file's own date is used.
         cards_seen.add(ref_in_name)
-        log = match_log(ref_in_name, log_index)
+        log = match_log(ref_in_name, log_index) or tolerant_match(link["name"], tol_index)
         from_reg = False
         if not log and reg_exact.get(ref_in_name):
             log = reg_exact[ref_in_name][0]
