@@ -695,6 +695,7 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
             "others": [(o["name"], o["id"]) for o in others],
             "card_ref": ref_in_name,
             "from_reg": from_reg,
+            "log_dates": (fmt_date(log.get("received")), fmt_date(log.get("sent"))),
         })
     rows, reg_added = apply_register(rows, reg_exact)
     rows.sort(key=lambda r: (r["path"], r["name"]))
@@ -706,11 +707,13 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
                           (r["type"] not in KNOWN_TYPES or (r["disc"] and r["disc"] not in KNOWN_DISC)))
     rows = [r for r in rows if r["log"] and r["type"] in KNOWN_TYPES
             and (not r["disc"] or r["disc"] in KNOWN_DISC)]
+    rows, duplicates_removed, duplicate_groups = drop_duplicate_rows(rows)
     reg_showing = sum(1 for r in rows if r["card_ref"] in reg_exact
                       and r["record"] in {e["record"] for e in reg_exact[r["card_ref"]]})
     for r in rows:
         r.pop("card_ref", None)
         r.pop("from_reg", None)
+        r.pop("log_dates", None)
 
     by_type = {}
     for r in rows:
@@ -771,6 +774,8 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
         "rows_before_removal": rows_before,
         "rows_removed_not_in_log": removed_not_logged,
         "rows_removed_unknown_type": removed_unknown,
+        "duplicate_rows_removed": duplicates_removed,
+        "duplicate_groups": duplicate_groups,
         "register_rows": sum(len(v) for v in reg_exact.values()),
         "register_refs": len(reg_exact),
         "register_refs_with_file": sum(1 for k in reg_exact if k in cards_seen),
@@ -780,6 +785,63 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
     })
     return {"types": types, "by_type": by_type, "rows": rows, "totals": totals,
             "optional": optional}
+
+
+# The fields a duplicate row may fill in on the kept row (only where the rows agree).
+MERGE_FIELDS = ("title", "received", "sent", "revision", "manufacture", "duration", "approval_code")
+
+
+def drop_duplicate_rows(rows):
+    """Keep one row where rows share a reference, a record number and a file name.
+
+    The same file can sit in two archive folders (for example an outgoing folder and a revision
+    folder). Each copy got its own row and both were matched to the same log row, so the same
+    record showed twice. Rows with a different record number are never grouped, and the
+    same-record rows with different file names are kept.
+
+    In a group the kept row is the one with a reply file, then CLOSED, then the more complete one,
+    then the one whose dates match the log, then the first in path and name order. Blank fields
+    are filled from the other rows only where those rows agree, and the other rows' own files and the
+    files attached to them are added to the kept row's files, so no file drops out.
+    Returns (rows, rows removed, groups with a removal).
+    """
+    groups = {}
+    for i, r in enumerate(rows):
+        if r["name"]:
+            groups.setdefault((r["code"], r["record"], r["name"]), []).append(i)
+
+    def completeness(r):
+        return sum(1 for f in MERGE_FIELDS if r[f])
+
+    def date_matches(r):
+        return sum(1 for mine, log in zip((r["received"], r["sent"]), r["log_dates"]) if log and mine == log)
+
+    drop = set()
+    removed_groups = 0
+    for idxs in groups.values():
+        if len(idxs) < 2:
+            continue
+        members = [rows[i] for i in idxs]
+        keep = max(range(len(members)), key=lambda p: (
+            members[p]["reply"], members[p]["status"] == "CLOSED", completeness(members[p]),
+            date_matches(members[p]), -p))
+        kept = members[keep]
+        for field in MERGE_FIELDS:
+            if not kept[field]:
+                values = {m[field] for m in members if m[field]}
+                if len(values) == 1:
+                    kept[field] = values.pop()
+        seen = {kept["file_id"]} | {fid for _name, fid in kept["others"]}
+        for p, m in enumerate(members):
+            if p == keep:
+                continue
+            for name, fid in [(m["name"], m["file_id"])] + m["others"]:
+                if fid not in seen:
+                    kept["others"].append((name, fid))
+                    seen.add(fid)
+        drop.update(idxs[p] for p in range(len(idxs)) if p != keep)
+        removed_groups += 1
+    return [r for i, r in enumerate(rows) if i not in drop], len(drop), removed_groups
 
 
 def apply_register(rows, reg_exact):
@@ -1473,6 +1535,7 @@ def main(argv=None):
     print(f"Table: {tot['rows_before_removal']} rows before removal, "
           f"{tot['rows_removed_not_in_log']} removed (not in a log workbook), "
           f"{tot['rows_removed_unknown_type']} removed (unknown type or discipline), "
+          f"{tot['duplicate_rows_removed']} duplicate rows removed in {tot['duplicate_groups']} groups, "
           f"{tot['rows']} rows left.")
     return 0
 
