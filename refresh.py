@@ -288,6 +288,18 @@ def base_name(name):
     return REPLY_SUFFIX.sub("", stem, count=1)
 
 
+COPY_NUMBER = re.compile(r"\s*\(\d+\)$")
+
+
+def group_base(name):
+    """The base name a file is paired on. A reply saved as a copy, e.g. "Unii-X (1)-Reply", pairs
+    with its title file "X": the copy number after the reference is left out for reply files."""
+    base = base_name(name)
+    if is_unii(name):
+        base = COPY_NUMBER.sub("", base, count=1)
+    return base
+
+
 def fmt_date(iso):
     if not iso:
         return ""
@@ -576,7 +588,7 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
     # group files by folder (by folder id) and base name, then apply the UNII pair rule
     groups = {}
     for f in kept:
-        groups.setdefault((f["folder_id"], base_name(f["name"])), []).append(f)
+        groups.setdefault((f["folder_id"], group_base(f["name"])), []).append(f)
 
     # (link file, title, is a reply, other files, received file, UNII file's creation date)
     # The Modified date is the creation date of the UNII-prefixed file in the same group
@@ -645,7 +657,16 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
         # where the group has no UNII file.
         recv_card = fmt_date(received["created"])
         sent_card = fmt_date(unii_created)
-        status = log_status(log.get("status")) or ("CLOSED" if is_reply else "WAITING")
+        # A reply exists when the group has a UNII-prefixed file (its Modified date is shown).
+        # CLOSED when a reply exists, WAITING otherwise. A log status that says waiting (W,
+        # Waiting, Open) gives way to a reply; a CODE of W stays WAITING; other log labels
+        # (Contractor_Revision, Pending..., Terminated) are kept as the log has them.
+        reply_exists = is_reply or bool(unii_created) or bool(log.get("sent"))
+        log_code = (log.get("code") or "").strip().upper()
+        status = log_status(log.get("status"))
+        if reply_exists and log_code != "W" and status in ("", "WAITING"):
+            status = "CLOSED"
+        status = status or ("CLOSED" if reply_exists else "WAITING")
         rows.append({
             "path": path,
             "folder_id": link["folder_id"],
@@ -1371,7 +1392,7 @@ def render_page(totals, generated_text, logo_b64):
 <noscript><p class="status">The table needs JavaScript to show.</p></noscript>
 <footer class="legend">
   <p>Only cards with a row in the material or work inspection logs are shown. Record Number: the record number of the log row with the same reference; empty when the card has no log row. Reference Number: the reference from the log, or from the file name when the log does not have it. Click it to open the folder with the files. Title: the sheet title, or the file name. Received Date: the creation date of the title file, or the log's date when there is no file date. MODIFIED DATE: the creation date of the UNII-named reply file in the same folder, or the log's date when there is no UNII file.</p>
-  <p>Status: CLOSED when there is a reply, WAITING when there is none. When the log has a status it is used: Close, CLOSE and Closed show as CLOSED, W and Open as WAITING, and Contractor_Revision and Terminated are shown as the log has them. CLOSED takes the colour of the row's CODE (red for C, green for B, grey for D; red when the code is blank). WAITING shows as a yellow W (the word WAITING on hover).</p>
+  <p>Status: CLOSED when there is a reply, WAITING when there is none. When the log has a status it is used: Close, CLOSE and Closed show as CLOSED, W and Open as WAITING unless the row has a reply (then CLOSED), and Contractor_Revision and Terminated are shown as the log has them. A row with CODE W is WAITING. CLOSED takes the colour of the row's CODE (red for C, green for B, grey for D; red when the code is blank). WAITING shows as a yellow W (the word WAITING on hover).</p>
   <p>MAR material approvals show the material columns (manufacture, discipline, duration, CODE). WIR work inspection requests and the other types show revision and duration only where the log has them. CODE is on every table: C in red, B in green, D in grey, W in yellow (a WAITING row with no code also shows a yellow W), other codes as the log has them.</p>
   <p>DOC documents, MAR material approvals, MIR material inspection requests, RFA requests for approval, RFI requests for information, SHD shop drawings, WIR work inspection requests, ASB as built, LTR letters, TRN transmittals, NCR non conformance reports, JSI job site instructions, CPR change requests, SNA start new activity, RFC requests for change.</p>
   <p>STR structural, ARC architectural, ELEC electrical, MEC mechanical, SUR survey.</p>
