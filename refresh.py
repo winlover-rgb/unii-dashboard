@@ -660,13 +660,16 @@ def build_model(files, folder_paths, sheet_titles, log_rows):
         # A reply exists when the group has a UNII-prefixed file (its Modified date is shown).
         # CLOSED when a reply exists, WAITING otherwise. A log status that says waiting (W,
         # Waiting, Open) gives way to a reply; a CODE of W stays WAITING; other log labels
-        # (Contractor_Revision, Pending..., Terminated) are kept as the log has them.
+        # (Contractor_Revision, Pending..., Terminated) are kept as the log has them, except
+        # that any row with a CODE of W is WAITING whatever the status says.
         reply_exists = is_reply or bool(unii_created) or bool(log.get("sent"))
         log_code = (log.get("code") or "").strip().upper()
         status = log_status(log.get("status"))
         if reply_exists and log_code != "W" and status in ("", "WAITING"):
             status = "CLOSED"
         status = status or ("CLOSED" if reply_exists else "WAITING")
+        if log_code == "W":
+            status = "WAITING"
         rows.append({
             "path": path,
             "folder_id": link["folder_id"],
